@@ -25,6 +25,8 @@ object ScreenCaptureManager {
         private set
     @Volatile var lastFrameTime: Long = 0L
         private set
+    @Volatile var frameSeq: Long = 0L
+        private set
 
     private var projection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
@@ -49,7 +51,8 @@ object ScreenCaptureManager {
             rawW = dm.widthPixels; rawH = dm.heightPixels
         }
 
-        val scale = if (rawW > 540) 540f / rawW.toFloat() else 1f
+        // LAN用に高精細720pxでキャプチャ
+        val scale = if (rawW > 720) 720f / rawW.toFloat() else 1f
         val capW = ((rawW * scale).toInt() / 2) * 2
         val capH = ((rawH * scale).toInt() / 2) * 2
 
@@ -60,35 +63,51 @@ object ScreenCaptureManager {
             override fun onStop() { stop() }
         }, handler)
 
-        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 2)
+        val reader = ImageReader.newInstance(capW, capH, PixelFormat.RGBA_8888, 3)
         reader.setOnImageAvailableListener({ r ->
             val img = try { r.acquireLatestImage() } catch (_: Exception) { null } ?: return@setOnImageAvailableListener
             try {
                 val now = System.currentTimeMillis()
-                if (now - lastFrameTime < 180L) return@setOnImageAvailableListener
+                // 最大 約15fps（65ms間隔）
+                if (now - lastFrameTime < 65L) return@setOnImageAvailableListener
+
                 val plane = img.planes[0]
                 val pixelStride = plane.pixelStride
                 val rowPadding = plane.rowStride - pixelStride * capW
                 val paddedW = capW + rowPadding / pixelStride
                 val rawBmp = Bitmap.createBitmap(paddedW, capH, Bitmap.Config.ARGB_8888)
                 rawBmp.copyPixelsFromBuffer(plane.buffer)
-                val bmp = if (paddedW != capW) Bitmap.createBitmap(rawBmp, 0, 0, capW, capH).also { rawBmp.recycle() } else rawBmp
+                val bmp = if (paddedW != capW) {
+                    Bitmap.createBitmap(rawBmp, 0, 0, capW, capH).also { rawBmp.recycle() }
+                } else rawBmp
 
+                // LAN高画質フレーム（720px / 品質75%）
                 val lanOut = ByteArrayOutputStream()
-                bmp.compress(Bitmap.CompressFormat.JPEG, 60, lanOut)
+                bmp.compress(Bitmap.CompressFormat.JPEG, 75, lanOut)
                 latestLanJpeg = lanOut.toByteArray()
 
-                val cw = 320
+                // クラウド用くっきりフレーム（520px / 品質62%、サイズ超過時は自動調整）
+                val cw = minOf(520, capW)
                 val ch = ((capH.toFloat() / capW.toFloat()) * cw).toInt().coerceAtLeast(1)
-                val small = Bitmap.createScaledBitmap(bmp, cw, ch, true)
+                val small = if (cw < capW) Bitmap.createScaledBitmap(bmp, cw, ch, true) else bmp
                 val cloudOut = ByteArrayOutputStream()
-                small.compress(Bitmap.CompressFormat.JPEG, 42, cloudOut)
-                latestCloudJpeg = cloudOut.toByteArray()
+                small.compress(Bitmap.CompressFormat.JPEG, 62, cloudOut)
+                var cloudBytes = cloudOut.toByteArray()
+                if (cloudBytes.size > 340_000) {
+                    cloudOut.reset()
+                    small.compress(Bitmap.CompressFormat.JPEG, 46, cloudOut)
+                    cloudBytes = cloudOut.toByteArray()
+                }
+                latestCloudJpeg = cloudBytes
 
-                small.recycle(); bmp.recycle()
+                if (small !== bmp) small.recycle()
+                bmp.recycle()
                 lastFrameTime = now
+                frameSeq += 1L
             } catch (_: Exception) {
-            } finally { img.close() }
+            } finally {
+                img.close()
+            }
         }, handler)
 
         virtualDisplay = mp.createVirtualDisplay(

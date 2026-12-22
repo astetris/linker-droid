@@ -85,11 +85,48 @@ class LocalFileServer(private val context: Context, private val port: Int, priva
                     "/api/camera/snap" -> handleCameraSnap(out, q["facing"] == "front", q["flash"] == "1")
                     "/api/apk" -> handleApkExtract(out, q["pkg"] ?: "")
                     "/api/screen/frame" -> handleScreenFrame(out)
+                    "/api/screen/mjpeg" -> handleScreenMjpeg(sock, out)
                     "/api/control" -> handleLanControl(input, out, headers)
                     else -> sendBytes(out, "404 Not Found", "text/plain", "Not Found".toByteArray())
                 }
             } catch (_: Exception) {}
         }
+    }
+
+
+    private fun handleScreenMjpeg(sock: Socket, out: OutputStream) {
+        if (!ScreenCaptureManager.isCapturing) {
+            sendBytes(out, "404 Not Found", "text/plain", "Not active".toByteArray()); return
+        }
+        try {
+            sock.soTimeout = 0
+            val boundary = "linkerdroidframe"
+            val hdr = "HTTP/1.1 200 OK\r\n" +
+                "Content-Type: multipart/x-mixed-replace; boundary=$boundary\r\n" +
+                "Cache-Control: no-store, no-cache\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Connection: close\r\n\r\n"
+            out.write(hdr.toByteArray())
+            out.flush()
+            var lastSeq = -1L
+            var lastSentAt = 0L
+            while (running && ScreenCaptureManager.isCapturing) {
+                val seq = ScreenCaptureManager.frameSeq
+                val jpg = ScreenCaptureManager.latestLanJpeg
+                val now = System.currentTimeMillis()
+                if (jpg != null && (seq != lastSeq || now - lastSentAt > 2500L)) {
+                    lastSeq = seq
+                    lastSentAt = now
+                    val part = "--$boundary\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpg.size}\r\n\r\n"
+                    out.write(part.toByteArray())
+                    out.write(jpg)
+                    out.write("\r\n".toByteArray())
+                    out.flush()
+                } else {
+                    Thread.sleep(20)
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun handleScreenFrame(out: OutputStream) {

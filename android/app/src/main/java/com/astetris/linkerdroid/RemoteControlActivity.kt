@@ -27,6 +27,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.hypot
@@ -47,7 +50,7 @@ class RemoteControlActivity : AppCompatActivity() {
     private var serverToken = ""
 
     @Volatile private var useLanMode = true
-    private var lanPollJob: Job? = null
+    private var lanStreamJob: Job? = null
     private var keepAliveJob: Job? = null
     private var cloudListener: ListenerRegistration? = null
 
@@ -129,41 +132,93 @@ class RemoteControlActivity : AppCompatActivity() {
         return (pts[0] / d.intrinsicWidth.toFloat()).coerceIn(0f, 1f) to (pts[1] / d.intrinsicHeight.toFloat()).coerceIn(0f, 1f)
     }
 
+    private fun readAsciiLine(input: InputStream): String? {
+        val baos = ByteArrayOutputStream()
+        while (true) {
+            val b = input.read()
+            if (b == -1) return if (baos.size() == 0) null else baos.toString("UTF-8")
+            if (b == '\n'.code) break
+            if (b != '\r'.code) baos.write(b)
+        }
+        return baos.toString("UTF-8")
+    }
+
+    private fun readFully(input: InputStream, size: Int): ByteArray? {
+        val buf = ByteArray(size)
+        var off = 0
+        while (off < size) {
+            val r = input.read(buf, off, size - off)
+            if (r <= 0) return null
+            off += r
+        }
+        return buf
+    }
+
     private fun restartStreaming() {
-        lanPollJob?.cancel(); cloudListener?.remove(); cloudListener = null
+        lanStreamJob?.cancel(); cloudListener?.remove(); cloudListener = null
         if (useLanMode) {
-            txtStatus.text = "🚀 LAN高速モード接続中 ($localIp)"
-            lanPollJob = scope.launch {
+            txtStatus.text = "🚀 LAN高速MJPEG接続中 ($localIp)..."
+            lanStreamJob = scope.launch {
                 var fails = 0
                 while (isActive && useLanMode) {
+                    var conn: HttpURLConnection? = null
                     try {
-                        val conn = (URL("http://$localIp:$serverPort/api/screen/frame?token=$serverToken&t=${System.currentTimeMillis()}").openConnection() as HttpURLConnection).apply {
-                            connectTimeout = 1800; readTimeout = 2000
+                        conn = (URL("http://$localIp:$serverPort/api/screen/mjpeg?token=$serverToken").openConnection() as HttpURLConnection).apply {
+                            connectTimeout = 2500
+                            readTimeout = 6000
                         }
                         if (conn.responseCode == 200) {
-                            val bytes = conn.inputStream.readBytes()
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                            if (bmp != null) {
-                                fails = 0
-                                withContext(Dispatchers.Main) {
-                                    txtHint.visibility = View.GONE
-                                    txtStatus.text = "🚀 LAN高速配信中（タップ・スワイプ可）"
-                                    imgScreen.setImageBitmap(bmp)
+                            fails = 0
+                            val input = BufferedInputStream(conn.inputStream, 65536)
+                            var frameCount = 0
+                            var fpsStart = System.currentTimeMillis()
+                            while (isActive && useLanMode) {
+                                var contentLen = -1
+                                while (true) {
+                                    val line = readAsciiLine(input) ?: throw Exception("EOF")
+                                    if (line.isEmpty() && contentLen > 0) break
+                                    if (line.lowercase().startsWith("content-length:")) {
+                                        contentLen = line.substringAfter(":").trim().toIntOrNull() ?: -1
+                                    }
+                                }
+                                if (contentLen <= 0 || contentLen > 4_000_000) continue
+                                val jpg = readFully(input, contentLen) ?: break
+                                val bmp = BitmapFactory.decodeByteArray(jpg, 0, jpg.size)
+                                if (bmp != null) {
+                                    frameCount++
+                                    val now = System.currentTimeMillis()
+                                    val elapsed = now - fpsStart
+                                    val fpsText = if (elapsed >= 1000) {
+                                        val fps = (frameCount * 1000L / elapsed).toInt()
+                                        frameCount = 0; fpsStart = now
+                                        "🚀 LAN高画質ストリーム (${fps}fps)"
+                                    } else null
+                                    withContext(Dispatchers.Main) {
+                                        txtHint.visibility = View.GONE
+                                        if (fpsText != null) txtStatus.text = fpsText
+                                        else if (txtStatus.text.contains("接続中")) txtStatus.text = "🚀 LAN高画質ストリーム配信中"
+                                        imgScreen.setImageBitmap(bmp)
+                                    }
                                 }
                             }
-                        } else fails++
-                        conn.disconnect()
-                    } catch (_: Exception) { fails++ }
-                    if (fails >= 4) {
+                        } else {
+                            fails++
+                        }
+                    } catch (_: Exception) {
+                        fails++
+                    } finally {
+                        try { conn?.disconnect() } catch (_: Exception) {}
+                    }
+                    if (fails >= 3) {
                         useLanMode = false
                         withContext(Dispatchers.Main) { restartStreaming() }
                         break
                     }
-                    delay(260)
+                    delay(400)
                 }
             }
         } else {
-            txtStatus.text = "☁️ クラウド中継モード（外出先対応）"
+            txtStatus.text = "☁️ クラウド高画質モード（外出先対応）"
             val uid = auth.currentUser?.uid ?: return
             sendFirestoreCommand("screen_keepalive", emptyMap())
             cloudListener = db.collection("users").document(uid).collection("devices").document(targetId)
@@ -175,7 +230,7 @@ class RemoteControlActivity : AppCompatActivity() {
                             val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                             if (bmp != null) {
                                 txtHint.visibility = View.GONE
-                                txtStatus.text = "☁️ クラウド中継中（タップ・スワイプ可）"
+                                txtStatus.text = "☁️ クラウド中継中（高画質・タップ/スワイプ可）"
                                 imgScreen.setImageBitmap(bmp)
                             }
                         } catch (_: Exception) {}
@@ -217,5 +272,5 @@ class RemoteControlActivity : AppCompatActivity() {
             .add(mapOf("type" to type, "payload" to payload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
     }
 
-    override fun onDestroy() { lanPollJob?.cancel(); keepAliveJob?.cancel(); cloudListener?.remove(); scope.cancel(); super.onDestroy() }
+    override fun onDestroy() { lanStreamJob?.cancel(); keepAliveJob?.cancel(); cloudListener?.remove(); scope.cancel(); super.onDestroy() }
 }

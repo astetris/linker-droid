@@ -169,14 +169,14 @@ class LinkerService : Service() {
                 if (now <= cloudWatchUntil) {
                     val jpg = ScreenCaptureManager.latestCloudJpeg
                     val ts = ScreenCaptureManager.lastFrameTime
-                    if (jpg != null && ts > lastUploaded && jpg.size < 250_000) {
+                    if (jpg != null && ts > lastUploaded && jpg.size < 380_000) {
                         lastUploaded = ts
                         val b64 = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
                         db.collection("users").document(uid).collection("devices").document(deviceId)
                             .collection("meta").document("screen").set(mapOf("imageData" to b64, "ts" to now))
                     }
                 }
-                delay(1200)
+                delay(550)
             }
         }
     }

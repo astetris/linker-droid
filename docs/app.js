@@ -480,11 +480,7 @@ $("scrStartLanBtn").onclick = () => {
   scrMode = "lan";
   $("scrStatus").textContent = `🚀 LAN高速配信中 (${d.localIp}) - クリックでタップ、ドラッグでスワイプ`;
   const img = $("remoteScreenImg");
-  const loadFrame = () => {
-    img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/screen/frame?token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`;
-  };
-  loadFrame();
-  scrLanTimer = setInterval(loadFrame, 320);
+  img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/screen/mjpeg?token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`;
 };
 
 $("scrStartCloudBtn").onclick = () => {
