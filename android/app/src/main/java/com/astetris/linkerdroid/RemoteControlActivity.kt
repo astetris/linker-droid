@@ -1,9 +1,13 @@
 package com.astetris.linkerdroid
 
 import android.annotation.SuppressLint
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
@@ -29,12 +33,14 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.util.Locale
 import kotlin.math.hypot
 
 class RemoteControlActivity : AppCompatActivity() {
 
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val db by lazy { FirebaseFirestore.getInstance() }
+    private val statsHandler = Handler(Looper.getMainLooper())
 
     private lateinit var surfaceView: SurfaceViewRenderer
     private lateinit var txtStatus: TextView
@@ -50,15 +56,61 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private var videoW = 0
     private var videoH = 0
-    private var qualityIdx = 0 // 0=high(720p60), 1=ultra(1080p60), 2=eco(540p30)
+    // 0=max120(原寸120fps), 1=ultra(1080p60), 2=high(720p60), 3=eco(540p30)
+    private var qualityIdx = 0
+
+    private var prevBytes = 0L
+    private var prevStatsTime = 0L
 
     private var downX = 0f; private var downY = 0f
     private var downRx = 0f; private var downRy = 0f
     private var downTime = 0L
 
+    private val statsRunnable = object : Runnable {
+        override fun run() {
+            val pc = peerConnection ?: return
+            pc.getStats { report ->
+                for (st in report.statsMap.values) {
+                    if (st.type == "inbound-rtp") {
+                        val m = st.members
+                        val kind = m["kind"] ?: m["mediaType"]
+                        if (kind == "video") {
+                            val fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
+                            val w = (m["frameWidth"] as? Number)?.toInt() ?: videoW
+                            val h = (m["frameHeight"] as? Number)?.toInt() ?: videoH
+                            val bytes = (m["bytesReceived"] as? Number)?.toLong() ?: 0L
+                            val now = System.currentTimeMillis()
+                            var mbps = 0.0
+                            if (prevStatsTime > 0L && now > prevStatsTime && bytes >= prevBytes) {
+                                val dtSec = (now - prevStatsTime) / 1000.0
+                                mbps = ((bytes - prevBytes) * 8.0) / (dtSec * 1_000_000.0)
+                            }
+                            prevBytes = bytes
+                            prevStatsTime = now
+                            if (w > 0 && h > 0) {
+                                runOnUiThread {
+                                    txtHint.visibility = View.GONE
+                                    txtStatus.text = String.format(
+                                        Locale.US,
+                                        "🟢 %dx%d | %dfps | %.1fMbps",
+                                        w, h, fps, mbps
+                                    )
+                                }
+                            }
+                            break
+                        }
+                    }
+                }
+            }
+            statsHandler.postDelayed(this, 1000L)
+        }
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        requestMaxRefreshRate()
         setContentView(R.layout.activity_remote_control)
 
         targetId = intent.getStringExtra("deviceId") ?: ""
@@ -68,6 +120,7 @@ class RemoteControlActivity : AppCompatActivity() {
         txtStatus = findViewById(R.id.txtRcStatus)
         txtHint = findViewById(R.id.txtRcHint)
         btnQuality = findViewById(R.id.btnRcQuality)
+        btnQuality.text = "🚀原寸120"
         findViewById<TextView>(R.id.txtRcTitle).text = "🖥️ $targetName"
 
         WebRtcCore.ensureInit(this)
@@ -75,17 +128,12 @@ class RemoteControlActivity : AppCompatActivity() {
             override fun onFirstFrameRendered() {
                 runOnUiThread {
                     txtHint.visibility = View.GONE
-                    txtStatus.text = "🟢 WebRTC 60fps 接続中（超低遅延）"
+                    txtStatus.text = "🟢 映像受信開始..."
                 }
             }
             override fun onFrameResolutionChanged(w: Int, h: Int, rotation: Int) {
                 if (rotation == 90 || rotation == 270) { videoW = h; videoH = w }
                 else { videoW = w; videoH = h }
-                runOnUiThread {
-                    if (txtHint.visibility == View.GONE) {
-                        txtStatus.text = "🟢 WebRTC ${videoW}x${videoH} 配信中"
-                    }
-                }
             }
         })
         surfaceView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
@@ -95,12 +143,8 @@ class RemoteControlActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnRcReconnect).setOnClickListener { startWebRtcSession() }
 
         btnQuality.setOnClickListener {
-            qualityIdx = (qualityIdx + 1) % 3
-            val (preset, label) = when (qualityIdx) {
-                1 -> "ultra" to "💎1080p60"
-                2 -> "eco" to "🍃540p30"
-                else -> "high" to "⚡720p60"
-            }
+            qualityIdx = (qualityIdx + 1) % 4
+            val (preset, label) = presetInfo(qualityIdx)
             btnQuality.text = label
             sendControl(JSONObject().put("type", "quality").put("preset", preset), null, emptyMap())
             Toast.makeText(this, "画質切替: $label", Toast.LENGTH_SHORT).show()
@@ -141,7 +185,7 @@ class RemoteControlActivity : AppCompatActivity() {
                             "remote_tap", mapOf("x" to ratio.first, "y" to ratio.second)
                         )
                     } else {
-                        val dur = (System.currentTimeMillis() - downTime).coerceIn(90L, 900L)
+                        val dur = (System.currentTimeMillis() - downTime).coerceIn(80L, 900L)
                         sendControl(
                             JSONObject().put("type", "swipe")
                                 .put("x1", downRx.toDouble()).put("y1", downRy.toDouble())
@@ -157,6 +201,27 @@ class RemoteControlActivity : AppCompatActivity() {
         }
 
         startWebRtcSession()
+    }
+
+    private fun presetInfo(idx: Int): Pair<String, String> = when (idx) {
+        0 -> "max120" to "🚀原寸120"
+        1 -> "ultra" to "💎1080p60"
+        2 -> "high" to "⚡720p60"
+        else -> "eco" to "🍃540p30"
+    }
+
+    private fun requestMaxRefreshRate() {
+        try {
+            val disp = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+            val cur = disp?.mode ?: return
+            val best = disp.supportedModes
+                .filter { it.physicalWidth == cur.physicalWidth && it.physicalHeight == cur.physicalHeight }
+                .maxByOrNull { it.refreshRate } ?: return
+            val lp = window.attributes
+            lp.preferredDisplayModeId = best.modeId
+            lp.preferredRefreshRate = best.refreshRate
+            window.attributes = lp
+        } catch (_: Exception) {}
     }
 
     private fun mapTouchToVideoRatio(vx: Float, vy: Float): Pair<Float, Float>? {
@@ -185,8 +250,8 @@ class RemoteControlActivity : AppCompatActivity() {
             .collection("webrtc").document(sessionId)
 
         txtHint.visibility = View.VISIBLE
-        txtHint.text = "WebRTC 60fps 接続を確立中...\n相手スマホで「🖥️ 画面共有ON」にしてください"
-        txtStatus.text = "🔄 WebRTC 接続中..."
+        txtHint.text = "WebRTC 原寸120fps 接続中...\n相手スマホで「🖥️ 画面共有ON」にしてください"
+        txtStatus.text = "🔄 接続中..."
 
         val factory = WebRtcCore.factory(this)
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
@@ -195,7 +260,11 @@ class RemoteControlActivity : AppCompatActivity() {
                 runOnUiThread {
                     when (s) {
                         PeerConnection.IceConnectionState.CONNECTED,
-                        PeerConnection.IceConnectionState.COMPLETED -> txtStatus.text = "🟢 WebRTC P2P直結（ヌルヌル）"
+                        PeerConnection.IceConnectionState.COMPLETED -> {
+                            prevBytes = 0L; prevStatsTime = 0L
+                            statsHandler.removeCallbacks(statsRunnable)
+                            statsHandler.postDelayed(statsRunnable, 1000L)
+                        }
                         PeerConnection.IceConnectionState.DISCONNECTED -> txtStatus.text = "🟡 再接続中..."
                         PeerConnection.IceConnectionState.FAILED -> txtStatus.text = "🔴 接続失敗（右上🔄で再試行）"
                         else -> {}
@@ -211,29 +280,22 @@ class RemoteControlActivity : AppCompatActivity() {
                 )
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
-            override fun onAddStream(s: MediaStream?) {
-                s?.videoTracks?.firstOrNull()?.let { attachTrack(it) }
-            }
+            override fun onAddStream(s: MediaStream?) { s?.videoTracks?.firstOrNull()?.let { attachTrack(it) } }
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {}
             override fun onRenegotiationNeeded() {}
-            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {
-                (r?.track() as? VideoTrack)?.let { attachTrack(it) }
-            }
-            override fun onTrack(transceiver: RtpTransceiver?) {
-                (transceiver?.receiver?.track() as? VideoTrack)?.let { attachTrack(it) }
-            }
+            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) { (r?.track() as? VideoTrack)?.let { attachTrack(it) } }
+            override fun onTrack(transceiver: RtpTransceiver?) { (transceiver?.receiver?.track() as? VideoTrack)?.let { attachTrack(it) } }
         }) ?: return
         peerConnection = pc
 
-        // 映像受信用トランシーバー + 超低遅延操作用DataChannel
         pc.addTransceiver(
             MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
             RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
         )
         dataChannel = pc.createDataChannel("control", DataChannel.Init().apply { ordered = true })
 
-        val preset = when (qualityIdx) { 1 -> "ultra"; 2 -> "eco"; else -> "high" }
+        val (preset, _) = presetInfo(qualityIdx)
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(offer: SessionDescription?) {
                 offer ?: return
@@ -315,6 +377,7 @@ class RemoteControlActivity : AppCompatActivity() {
     }
 
     private fun closeSession() {
+        statsHandler.removeCallbacks(statsRunnable)
         sessionListener?.remove(); sessionListener = null
         hostCandListener?.remove(); hostCandListener = null
         try { remoteVideoTrack?.removeSink(surfaceView) } catch (_: Exception) {}

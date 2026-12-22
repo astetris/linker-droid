@@ -18,6 +18,7 @@ import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
 import org.webrtc.PeerConnection
+import org.webrtc.RtpParameters
 import org.webrtc.RtpReceiver
 import org.webrtc.RtpSender
 import org.webrtc.ScreenCapturerAndroid
@@ -32,7 +33,6 @@ object WebRtcScreenHost {
     @Volatile var isCapturing = false
         private set
 
-    private var appContext: Context? = null
     private var capturer: ScreenCapturerAndroid? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
@@ -45,9 +45,10 @@ object WebRtcScreenHost {
 
     private var rawW = 1080
     private var rawH = 2400
-    private var curMaxShortSide = 720
-    private var curFps = 60
-    private var curMaxBitrateBps = 4_500_000
+    private var curMaxShortSide = 1440
+    private var curFps = 120
+    private var curMaxBitrateBps = 25_000_000
+    private var curDegradation = RtpParameters.DegradationPreference.DISABLED
 
     private val db by lazy { FirebaseFirestore.getInstance() }
 
@@ -55,7 +56,6 @@ object WebRtcScreenHost {
     fun startCapture(context: Context, projectionData: Intent, onStopped: () -> Unit = {}): Boolean {
         stopCapture()
         val ctx = context.applicationContext
-        appContext = ctx
         WebRtcCore.ensureInit(ctx)
 
         val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -75,7 +75,8 @@ object WebRtcScreenHost {
             val factory = WebRtcCore.factory(ctx)
             val egl = WebRtcCore.eglBase(ctx)
             val helper = SurfaceTextureHelper.create("LinkerWebRtcCap", egl.eglBaseContext)
-            val source = factory.createVideoSource(true) // isScreencast = true（文字くっきり優先）
+            // isScreencast = false にして WebRTC のフレームレート抑制を解除
+            val source = factory.createVideoSource(false)
             val screenCap = ScreenCapturerAndroid(projectionData, object : MediaProjection.Callback() {
                 override fun onStop() {
                     stopCapture()
@@ -84,6 +85,7 @@ object WebRtcScreenHost {
             })
             screenCap.initialize(helper, ctx, source.capturerObserver)
             screenCap.startCapture(capW, capH, curFps)
+            try { source.adaptOutputFormat(capW, capH, curFps) } catch (_: Exception) {}
 
             val track = factory.createVideoTrack("ld_screen_v1", source)
             track.setEnabled(true)
@@ -110,12 +112,34 @@ object WebRtcScreenHost {
 
     fun applyQualityPreset(preset: String) {
         when (preset) {
-            "ultra" -> { curMaxShortSide = 1080; curFps = 60; curMaxBitrateBps = 7_500_000 }
-            "eco" -> { curMaxShortSide = 540; curFps = 30; curMaxBitrateBps = 1_800_000 }
-            else -> { curMaxShortSide = 720; curFps = 60; curMaxBitrateBps = 4_500_000 }
+            "max120" -> {
+                curMaxShortSide = 1440
+                curFps = 120
+                curMaxBitrateBps = 25_000_000
+                curDegradation = RtpParameters.DegradationPreference.DISABLED
+            }
+            "ultra" -> {
+                curMaxShortSide = 1080
+                curFps = 60
+                curMaxBitrateBps = 14_000_000
+                curDegradation = RtpParameters.DegradationPreference.DISABLED
+            }
+            "eco" -> {
+                curMaxShortSide = 540
+                curFps = 30
+                curMaxBitrateBps = 2_000_000
+                curDegradation = RtpParameters.DegradationPreference.BALANCED
+            }
+            else -> { // high
+                curMaxShortSide = 720
+                curFps = 60
+                curMaxBitrateBps = 6_000_000
+                curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            }
         }
         val (w, h) = calcCaptureSize(curMaxShortSide)
         try { capturer?.changeCaptureFormat(w, h, curFps) } catch (_: Exception) {}
+        try { videoSource?.adaptOutputFormat(w, h, curFps) } catch (_: Exception) {}
         applyBitrateToSender()
     }
 
@@ -123,16 +147,38 @@ object WebRtcScreenHost {
         val sender = videoSender ?: return
         try {
             val params = sender.parameters
+            params.degradationPreference = curDegradation
             params.encodings?.forEach { enc ->
                 enc.maxBitrateBps = curMaxBitrateBps
-                enc.minBitrateBps = curMaxBitrateBps / 4
+                enc.minBitrateBps = (curMaxBitrateBps / 5).coerceAtLeast(500_000)
                 enc.maxFramerate = curFps
+                enc.scaleResolutionDownBy = 1.0
             }
             sender.parameters = params
         } catch (_: Exception) {}
     }
 
-    fun handleViewerJoin(context: Context, uid: String, deviceId: String, sessionId: String, preset: String = "high") {
+    private fun injectBitrateSdp(sdp: String, maxKbps: Int): String {
+        val sep = if (sdp.contains("\r\n")) "\r\n" else "\n"
+        val lines = sdp.split(sep).toMutableList()
+        var inVideo = false
+        var insertIdx = -1
+        for (i in lines.indices) {
+            val line = lines[i]
+            if (line.startsWith("m=video")) inVideo = true
+            else if (line.startsWith("m=")) inVideo = false
+            else if (inVideo && line.startsWith("b=AS:")) {
+                lines[i] = "b=AS:$maxKbps"
+                return lines.joinToString(sep)
+            } else if (inVideo && line.startsWith("c=IN")) {
+                insertIdx = i + 1
+            }
+        }
+        if (insertIdx > 0) lines.add(insertIdx, "b=AS:$maxKbps")
+        return lines.joinToString(sep)
+    }
+
+    fun handleViewerJoin(context: Context, uid: String, deviceId: String, sessionId: String, preset: String = "max120") {
         val sessionRef = db.collection("users").document(uid)
             .collection("devices").document(deviceId)
             .collection("webrtc").document(sessionId)
@@ -151,7 +197,9 @@ object WebRtcScreenHost {
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
-                if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
+                if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
+                    applyBitrateToSender()
+                } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
                     closePeerOnly()
                 }
             }
@@ -198,16 +246,19 @@ object WebRtcScreenHost {
                 pc.createAnswer(object : SdpObserver {
                     override fun onCreateSuccess(ans: SessionDescription?) {
                         ans ?: return
+                        val boostedSdp = injectBitrateSdp(ans.description, curMaxBitrateBps / 1000)
+                        val boostedAns = SessionDescription(ans.type, boostedSdp)
                         pc.setLocalDescription(simpleSdpObserver {
+                            applyBitrateToSender()
                             sessionRef.set(
                                 mapOf(
-                                    "answer" to mapOf("type" to ans.type.canonicalForm(), "sdp" to ans.description),
+                                    "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
                                     "status" to "answered",
                                     "updatedAt" to FieldValue.serverTimestamp()
                                 ),
                                 SetOptions.merge()
                             )
-                        }, ans)
+                        }, boostedAns)
                     }
                     override fun onSetSuccess() {}
                     override fun onCreateFailure(e: String?) {}
@@ -240,11 +291,11 @@ object WebRtcScreenHost {
                 "swipe" -> LinkerAccessibilityService.instance?.performSwipe(
                     j.optDouble("x1", 0.5).toFloat(), j.optDouble("y1", 0.5).toFloat(),
                     j.optDouble("x2", 0.5).toFloat(), j.optDouble("y2", 0.5).toFloat(),
-                    j.optLong("duration", 240L)
+                    j.optLong("duration", 220L)
                 )
                 "nav" -> LinkerAccessibilityService.instance?.performNav(j.optString("action"))
                 "text" -> LinkerAccessibilityService.instance?.inputText(j.optString("text"))
-                "quality" -> applyQualityPreset(j.optString("preset", "high"))
+                "quality" -> applyQualityPreset(j.optString("preset", "max120"))
                 "wake" -> wakeScreen(ctx)
             }
         } catch (_: Exception) {}

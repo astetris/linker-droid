@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
-            android:text="LinkerDroid v1.3.0 WebRTC 60fps 一体型（ホスト＋遠隔操作）"
+            android:text="LinkerDroid v1.3.1 原寸120fps解放 一体型（ホスト＋遠隔操作）"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
