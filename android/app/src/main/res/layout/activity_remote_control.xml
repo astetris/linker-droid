@@ -5,6 +5,7 @@
     android:background="#050811"
     android:orientation="vertical">
 
+    <!-- 上部バー -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -33,7 +34,7 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="接続中..."
+                android:text="遠隔操作"
                 android:textColor="#38BDF8"
                 android:textSize="13sp"
                 android:textStyle="bold" />
@@ -42,17 +43,17 @@
                 android:id="@+id/txtRcStatus"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="WebRTC P2P接続中..."
+                android:text="接続設定を選んで開始"
                 android:textColor="#94A3B8"
                 android:textSize="11sp" />
         </LinearLayout>
 
         <Button
-            android:id="@+id/btnRcQuality"
+            android:id="@+id/btnRcOpenSetup"
             android:layout_width="wrap_content"
             android:layout_height="36dp"
             android:layout_marginEnd="4dp"
-            android:text="⚡720p60"
+            android:text="⚙️ 設定"
             android:textSize="11sp" />
 
         <Button
@@ -63,6 +64,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- メイン表示エリア + Discord風 接続前設定オーバーレイ -->
     <FrameLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -82,12 +84,137 @@
             android:layout_gravity="center"
             android:background="#CC0B1120"
             android:padding="14dp"
-            android:text="WebRTC 60fps 映像を接続中...\n相手スマホで「🖥️ 画面共有ON」にしてください"
+            android:text="接続中..."
             android:textAlignment="center"
             android:textColor="#E2E8F0"
-            android:textSize="13sp" />
+            android:textSize="13sp"
+            android:visibility="gone" />
+
+        <!-- Discord風 配信品質選択パネル -->
+        <ScrollView
+            android:id="@+id/setupOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#EB070C18"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="#111A2E"
+                android:orientation="vertical"
+                android:padding="16dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="🎬 配信品質を選んでから接続"
+                    android:textColor="#38BDF8"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="接続前にモードを決めることで、回線や端末の詰まり・フリーズを防ぎます。"
+                    android:textColor="#94A3B8"
+                    android:textSize="12sp" />
+
+                <!-- 定番ワンタッププリセット -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="おすすめプリセット（ワンタップ）"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnPreSmooth" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="⚡ スムーズ\n720p・60fps" android:textSize="11sp" />
+                    <Button android:id="@+id/btnPreSharp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="💎 文字くっきり\n1080p・30fps" android:textSize="11sp" />
+                </LinearLayout>
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnPreMax" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="🚀 限界Wi-Fi\n原寸・120fps" android:textSize="11sp" />
+                    <Button android:id="@+id/btnPreEco" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🍃 軽量・外出先\n540p・30fps" android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- 優先モード -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="16dp"
+                    android:text="優先モード"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnModeSmooth" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="⚡ 動き・速さ優先" android:textSize="12sp" />
+                    <Button android:id="@+id/btnModeQuality" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="💎 画質・文字優先" android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- 解像度 -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="解像度"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnRes540" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="540p" android:textSize="11sp" />
+                    <Button android:id="@+id/btnRes720" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="720p" android:textSize="11sp" />
+                    <Button android:id="@+id/btnRes1080" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="1080p" android:textSize="11sp" />
+                    <Button android:id="@+id/btnResNative" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="原寸" android:textSize="11sp" />
+                </LinearLayout>
+
+                <!-- フレームレート -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:text="フレームレート（滑らかさ）"
+                    android:textColor="#E2E8F0"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnFps30" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="30 fps" android:textSize="12sp" />
+                    <Button android:id="@+id/btnFps60" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="60 fps" android:textSize="12sp" />
+                    <Button android:id="@+id/btnFps120" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="120 fps" android:textSize="12sp" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/txtSetupSummary"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:background="#1A2540"
+                    android:padding="10dp"
+                    android:text="選択中：⚡ 動き優先 / 720p / 60fps"
+                    android:textColor="#38BDF8"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnStartConnect"
+                    android:layout_width="match_parent"
+                    android:layout_height="52dp"
+                    android:layout_marginTop="14dp"
+                    android:backgroundTint="#38BDF8"
+                    android:text="🚀 この設定で接続を開始"
+                    android:textColor="#06101F"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </ScrollView>
     </FrameLayout>
 
+    <!-- 遠隔テキスト入力バー -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -115,6 +242,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
+    <!-- 仮想ナビゲーション -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

@@ -45,10 +45,13 @@ object WebRtcScreenHost {
 
     private var rawW = 1080
     private var rawH = 2400
-    private var curMaxShortSide = 1440
-    private var curFps = 120
-    private var curMaxBitrateBps = 25_000_000
-    private var curDegradation = RtpParameters.DegradationPreference.DISABLED
+
+    // 現在の適用値（起動時は負荷の低い 720p / 60fps で安全待機）
+    private var appliedW = 720
+    private var appliedH = 1280
+    private var appliedFps = 60
+    private var curMaxBitrateBps = 5_000_000
+    private var curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
 
     private val db by lazy { FirebaseFirestore.getInstance() }
 
@@ -70,12 +73,15 @@ object WebRtcScreenHost {
             rawH = dm.heightPixels.coerceAtLeast(360)
         }
 
-        val (capW, capH) = calcCaptureSize(curMaxShortSide)
+        val (capW, capH) = calcCaptureSize(720)
+        appliedW = capW; appliedH = capH; appliedFps = 60
+        curMaxBitrateBps = 5_000_000
+        curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+
         return try {
             val factory = WebRtcCore.factory(ctx)
             val egl = WebRtcCore.eglBase(ctx)
             val helper = SurfaceTextureHelper.create("LinkerWebRtcCap", egl.eglBaseContext)
-            // isScreencast = false にして WebRTC のフレームレート抑制を解除
             val source = factory.createVideoSource(false)
             val screenCap = ScreenCapturerAndroid(projectionData, object : MediaProjection.Callback() {
                 override fun onStop() {
@@ -84,8 +90,8 @@ object WebRtcScreenHost {
                 }
             })
             screenCap.initialize(helper, ctx, source.capturerObserver)
-            screenCap.startCapture(capW, capH, curFps)
-            try { source.adaptOutputFormat(capW, capH, curFps) } catch (_: Exception) {}
+            screenCap.startCapture(capW, capH, appliedFps)
+            try { source.adaptOutputFormat(capW, capH, appliedFps) } catch (_: Exception) {}
 
             val track = factory.createVideoTrack("ld_screen_v1", source)
             track.setEnabled(true)
@@ -104,42 +110,55 @@ object WebRtcScreenHost {
 
     private fun calcCaptureSize(maxShortSide: Int): Pair<Int, Int> {
         val shortSide = minOf(rawW, rawH)
-        val scale = if (shortSide > maxShortSide) maxShortSide.toFloat() / shortSide.toFloat() else 1f
+        val scale = if (maxShortSide in 1 until shortSide) maxShortSide.toFloat() / shortSide.toFloat() else 1f
         val w = (((rawW * scale).toInt() / 16) * 16).coerceAtLeast(320)
         val h = (((rawH * scale).toInt() / 16) * 16).coerceAtLeast(320)
         return w to h
     }
 
-    fun applyQualityPreset(preset: String) {
-        when (preset) {
-            "max120" -> {
-                curMaxShortSide = 1440
-                curFps = 120
-                curMaxBitrateBps = 25_000_000
-                curDegradation = RtpParameters.DegradationPreference.DISABLED
+    private fun computeSafeBitrateBps(shortSide: Int, fps: Int, priority: String): Int {
+        val baseMbps = when {
+            shortSide <= 540 -> if (fps >= 60) 3.0 else 1.8
+            shortSide <= 720 -> when {
+                fps >= 120 -> 8.0
+                fps >= 60 -> 5.0
+                else -> 3.0
             }
-            "ultra" -> {
-                curMaxShortSide = 1080
-                curFps = 60
-                curMaxBitrateBps = 14_000_000
-                curDegradation = RtpParameters.DegradationPreference.DISABLED
+            shortSide <= 1080 -> when {
+                fps >= 120 -> 15.0
+                fps >= 60 -> 10.5
+                else -> 6.0
             }
-            "eco" -> {
-                curMaxShortSide = 540
-                curFps = 30
-                curMaxBitrateBps = 2_000_000
-                curDegradation = RtpParameters.DegradationPreference.BALANCED
-            }
-            else -> { // high
-                curMaxShortSide = 720
-                curFps = 60
-                curMaxBitrateBps = 6_000_000
-                curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            else -> when { // 原寸
+                fps >= 120 -> 20.0
+                fps >= 60 -> 14.0
+                else -> 8.5
             }
         }
-        val (w, h) = calcCaptureSize(curMaxShortSide)
-        try { capturer?.changeCaptureFormat(w, h, curFps) } catch (_: Exception) {}
-        try { videoSource?.adaptOutputFormat(w, h, curFps) } catch (_: Exception) {}
+        val boosted = if (priority == "quality") baseMbps * 1.25 else baseMbps
+        return (boosted * 1_000_000.0).toInt().coerceIn(1_200_000, 24_000_000)
+    }
+
+    fun applyStreamConfig(shortSide: Int, fps: Int, priority: String, customBitrateKbps: Int = 0) {
+        val safeShort = shortSide.coerceIn(360, 1440)
+        val safeFps = fps.coerceIn(15, 120)
+        curDegradation = when (priority) {
+            "quality" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            "balanced" -> RtpParameters.DegradationPreference.BALANCED
+            else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE // smooth（固まりにくい）
+        }
+        curMaxBitrateBps = if (customBitrateKbps > 0) {
+            (customBitrateKbps * 1000).coerceIn(1_000_000, 24_000_000)
+        } else {
+            computeSafeBitrateBps(safeShort, safeFps, priority)
+        }
+
+        val (w, h) = calcCaptureSize(safeShort)
+        if (w != appliedW || h != appliedH || safeFps != appliedFps) {
+            appliedW = w; appliedH = h; appliedFps = safeFps
+            try { capturer?.changeCaptureFormat(w, h, safeFps) } catch (_: Exception) {}
+            try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Exception) {}
+        }
         applyBitrateToSender()
     }
 
@@ -150,8 +169,9 @@ object WebRtcScreenHost {
             params.degradationPreference = curDegradation
             params.encodings?.forEach { enc ->
                 enc.maxBitrateBps = curMaxBitrateBps
-                enc.minBitrateBps = (curMaxBitrateBps / 5).coerceAtLeast(500_000)
-                enc.maxFramerate = curFps
+                // 最小ビットレートは低めに抑えて回線詰まりによるフリーズを防止
+                enc.minBitrateBps = 300_000
+                enc.maxFramerate = appliedFps
                 enc.scaleResolutionDownBy = 1.0
             }
             sender.parameters = params
@@ -178,7 +198,16 @@ object WebRtcScreenHost {
         return lines.joinToString(sep)
     }
 
-    fun handleViewerJoin(context: Context, uid: String, deviceId: String, sessionId: String, preset: String = "max120") {
+    fun handleViewerJoin(
+        context: Context,
+        uid: String,
+        deviceId: String,
+        sessionId: String,
+        shortSide: Int = 720,
+        fps: Int = 60,
+        priority: String = "smooth",
+        bitrateKbps: Int = 0
+    ) {
         val sessionRef = db.collection("users").document(uid)
             .collection("devices").document(deviceId)
             .collection("webrtc").document(sessionId)
@@ -188,8 +217,9 @@ object WebRtcScreenHost {
             return
         }
 
-        applyQualityPreset(preset)
+        // 接続を作る「前」に指定設定へクリーンに切り替え
         closePeerOnly()
+        applyStreamConfig(shortSide, fps, priority, bitrateKbps)
 
         val ctx = context.applicationContext
         val factory = WebRtcCore.factory(ctx)
@@ -295,7 +325,6 @@ object WebRtcScreenHost {
                 )
                 "nav" -> LinkerAccessibilityService.instance?.performNav(j.optString("action"))
                 "text" -> LinkerAccessibilityService.instance?.inputText(j.optString("text"))
-                "quality" -> applyQualityPreset(j.optString("preset", "max120"))
                 "wake" -> wakeScreen(ctx)
             }
         } catch (_: Exception) {}

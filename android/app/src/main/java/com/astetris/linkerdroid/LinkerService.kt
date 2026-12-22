@@ -246,8 +246,14 @@ class LinkerService : Service() {
         when (type) {
             "webrtc_join" -> {
                 val sid = payload["sessionId"] as? String ?: return
-                val preset = payload["preset"] as? String ?: "high"
-                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, preset)
+                val preset = payload["preset"] as? String
+                val defaultShort = when (preset) { "max120" -> 1440; "ultra" -> 1080; "eco" -> 540; else -> 720 }
+                val defaultFps = when (preset) { "max120" -> 120; "eco" -> 30; else -> 60 }
+                val shortSide = (payload["shortSide"] as? Number)?.toInt() ?: defaultShort
+                val fps = (payload["fps"] as? Number)?.toInt() ?: defaultFps
+                val priority = payload["priority"] as? String ?: "smooth"
+                val bitrateKbps = (payload["bitrateKbps"] as? Number)?.toInt() ?: 0
+                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, shortSide, fps, priority, bitrateKbps)
             }
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
             "screen_keepalive" -> {

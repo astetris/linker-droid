@@ -1,6 +1,8 @@
 package com.astetris.linkerdroid
 
 import android.annotation.SuppressLint
+import android.content.res.ColorStateList
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -10,6 +12,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
@@ -45,7 +48,18 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var surfaceView: SurfaceViewRenderer
     private lateinit var txtStatus: TextView
     private lateinit var txtHint: TextView
-    private lateinit var btnQuality: Button
+    private lateinit var setupOverlay: ScrollView
+    private lateinit var txtSetupSummary: TextView
+
+    private lateinit var btnModeSmooth: Button
+    private lateinit var btnModeQuality: Button
+    private lateinit var btnRes540: Button
+    private lateinit var btnRes720: Button
+    private lateinit var btnRes1080: Button
+    private lateinit var btnResNative: Button
+    private lateinit var btnFps30: Button
+    private lateinit var btnFps60: Button
+    private lateinit var btnFps120: Button
 
     private var targetId = ""
     private var peerConnection: PeerConnection? = null
@@ -54,11 +68,13 @@ class RemoteControlActivity : AppCompatActivity() {
     private var sessionListener: ListenerRegistration? = null
     private var hostCandListener: ListenerRegistration? = null
 
+    // 選択された配信設定（デフォルト：固まりにくい 720p / 60fps / スムーズ優先）
+    private var selPriority = "smooth" // "smooth" or "quality"
+    private var selShortSide = 720     // 540, 720, 1080, 1440(原寸)
+    private var selFps = 60            // 30, 60, 120
+
     private var videoW = 0
     private var videoH = 0
-    // 0=max120(原寸120fps), 1=ultra(1080p60), 2=high(720p60), 3=eco(540p30)
-    private var qualityIdx = 0
-
     private var prevBytes = 0L
     private var prevStatsTime = 0L
 
@@ -82,19 +98,14 @@ class RemoteControlActivity : AppCompatActivity() {
                             val now = System.currentTimeMillis()
                             var mbps = 0.0
                             if (prevStatsTime > 0L && now > prevStatsTime && bytes >= prevBytes) {
-                                val dtSec = (now - prevStatsTime) / 1000.0
-                                mbps = ((bytes - prevBytes) * 8.0) / (dtSec * 1_000_000.0)
+                                mbps = ((bytes - prevBytes) * 8.0) / (((now - prevStatsTime) / 1000.0) * 1_000_000.0)
                             }
-                            prevBytes = bytes
-                            prevStatsTime = now
+                            prevBytes = bytes; prevStatsTime = now
                             if (w > 0 && h > 0) {
                                 runOnUiThread {
                                     txtHint.visibility = View.GONE
-                                    txtStatus.text = String.format(
-                                        Locale.US,
-                                        "🟢 %dx%d | %dfps | %.1fMbps",
-                                        w, h, fps, mbps
-                                    )
+                                    val tag = if (selPriority == "quality") "💎" else "⚡"
+                                    txtStatus.text = String.format(Locale.US, "%s %dx%d | %dfps | %.1fMbps", tag, w, h, fps, mbps)
                                 }
                             }
                             break
@@ -119,9 +130,25 @@ class RemoteControlActivity : AppCompatActivity() {
         surfaceView = findViewById(R.id.surfaceRemoteScreen)
         txtStatus = findViewById(R.id.txtRcStatus)
         txtHint = findViewById(R.id.txtRcHint)
-        btnQuality = findViewById(R.id.btnRcQuality)
-        btnQuality.text = "🚀原寸120"
+        setupOverlay = findViewById(R.id.setupOverlay)
+        txtSetupSummary = findViewById(R.id.txtSetupSummary)
         findViewById<TextView>(R.id.txtRcTitle).text = "🖥️ $targetName"
+
+        btnModeSmooth = findViewById(R.id.btnModeSmooth)
+        btnModeQuality = findViewById(R.id.btnModeQuality)
+        btnRes540 = findViewById(R.id.btnRes540)
+        btnRes720 = findViewById(R.id.btnRes720)
+        btnRes1080 = findViewById(R.id.btnRes1080)
+        btnResNative = findViewById(R.id.btnResNative)
+        btnFps30 = findViewById(R.id.btnFps30)
+        btnFps60 = findViewById(R.id.btnFps60)
+        btnFps120 = findViewById(R.id.btnFps120)
+
+        // 前回の選択設定を復元
+        val prefs = getSharedPreferences("linkerdroid_rtc", MODE_PRIVATE)
+        selPriority = prefs.getString("priority", "smooth") ?: "smooth"
+        selShortSide = prefs.getInt("shortSide", 720)
+        selFps = prefs.getInt("fps", 60)
 
         WebRtcCore.ensureInit(this)
         surfaceView.init(WebRtcCore.eglBase(this).eglBaseContext, object : RendererCommon.RendererEvents {
@@ -139,15 +166,46 @@ class RemoteControlActivity : AppCompatActivity() {
         surfaceView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         surfaceView.setEnableHardwareScaler(true)
 
-        findViewById<Button>(R.id.btnRcClose).setOnClickListener { finish() }
-        findViewById<Button>(R.id.btnRcReconnect).setOnClickListener { startWebRtcSession() }
+        // 定番プリセット
+        findViewById<Button>(R.id.btnPreSmooth).setOnClickListener { applySelection("smooth", 720, 60) }
+        findViewById<Button>(R.id.btnPreSharp).setOnClickListener { applySelection("quality", 1080, 30) }
+        findViewById<Button>(R.id.btnPreMax).setOnClickListener { applySelection("smooth", 1440, 120) }
+        findViewById<Button>(R.id.btnPreEco).setOnClickListener { applySelection("smooth", 540, 30) }
 
-        btnQuality.setOnClickListener {
-            qualityIdx = (qualityIdx + 1) % 4
-            val (preset, label) = presetInfo(qualityIdx)
-            btnQuality.text = label
-            sendControl(JSONObject().put("type", "quality").put("preset", preset), null, emptyMap())
-            Toast.makeText(this, "画質切替: $label", Toast.LENGTH_SHORT).show()
+        // 個別選択
+        btnModeSmooth.setOnClickListener { selPriority = "smooth"; refreshSetupUi() }
+        btnModeQuality.setOnClickListener { selPriority = "quality"; refreshSetupUi() }
+        btnRes540.setOnClickListener { selShortSide = 540; refreshSetupUi() }
+        btnRes720.setOnClickListener { selShortSide = 720; refreshSetupUi() }
+        btnRes1080.setOnClickListener { selShortSide = 1080; refreshSetupUi() }
+        btnResNative.setOnClickListener { selShortSide = 1440; refreshSetupUi() }
+        btnFps30.setOnClickListener { selFps = 30; refreshSetupUi() }
+        btnFps60.setOnClickListener { selFps = 60; refreshSetupUi() }
+        btnFps120.setOnClickListener { selFps = 120; refreshSetupUi() }
+
+        // 接続開始ボタン
+        findViewById<Button>(R.id.btnStartConnect).setOnClickListener {
+            prefs.edit()
+                .putString("priority", selPriority)
+                .putInt("shortSide", selShortSide)
+                .putInt("fps", selFps)
+                .apply()
+            setupOverlay.visibility = View.GONE
+            startWebRtcSession()
+        }
+
+        findViewById<Button>(R.id.btnRcClose).setOnClickListener { finish() }
+        findViewById<Button>(R.id.btnRcOpenSetup).setOnClickListener {
+            // 安全に一度切断してから設定画面を開く（途中変更によるフリーズ防止）
+            closeSession()
+            txtHint.visibility = View.GONE
+            txtStatus.text = "接続設定を選んで開始"
+            setupOverlay.visibility = View.VISIBLE
+            refreshSetupUi()
+        }
+        findViewById<Button>(R.id.btnRcReconnect).setOnClickListener {
+            setupOverlay.visibility = View.GONE
+            startWebRtcSession()
         }
 
         findViewById<Button>(R.id.btnNavBack).setOnClickListener { sendNav("back") }
@@ -200,14 +258,40 @@ class RemoteControlActivity : AppCompatActivity() {
             true
         }
 
-        startWebRtcSession()
+        // 起動直後は勝手に接続せず、設定画面を表示
+        setupOverlay.visibility = View.VISIBLE
+        refreshSetupUi()
     }
 
-    private fun presetInfo(idx: Int): Pair<String, String> = when (idx) {
-        0 -> "max120" to "🚀原寸120"
-        1 -> "ultra" to "💎1080p60"
-        2 -> "high" to "⚡720p60"
-        else -> "eco" to "🍃540p30"
+    private fun applySelection(priority: String, shortSide: Int, fps: Int) {
+        selPriority = priority; selShortSide = shortSide; selFps = fps
+        refreshSetupUi()
+    }
+
+    private fun styleBtn(btn: Button, active: Boolean) {
+        btn.backgroundTintList = ColorStateList.valueOf(Color.parseColor(if (active) "#38BDF8" else "#1E293B"))
+        btn.setTextColor(Color.parseColor(if (active) "#06101F" else "#E2E8F0"))
+    }
+
+    private fun refreshSetupUi() {
+        styleBtn(btnModeSmooth, selPriority == "smooth")
+        styleBtn(btnModeQuality, selPriority == "quality")
+        styleBtn(btnRes540, selShortSide == 540)
+        styleBtn(btnRes720, selShortSide == 720)
+        styleBtn(btnRes1080, selShortSide == 1080)
+        styleBtn(btnResNative, selShortSide >= 1440)
+        styleBtn(btnFps30, selFps == 30)
+        styleBtn(btnFps60, selFps == 60)
+        styleBtn(btnFps120, selFps == 120)
+
+        val modeLabel = if (selPriority == "quality") "💎 画質・文字優先" else "⚡ 動き・速さ優先"
+        val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
+        val advice = when {
+            selShortSide >= 1440 && selFps >= 120 -> "（自宅5GHz Wi-Fi推奨・最大負荷）"
+            selPriority == "smooth" -> "（固まりにくく反応重視）"
+            else -> "（細かい文字が読みやすい）"
+        }
+        txtSetupSummary.text = "選択中：$modeLabel / $resLabel / ${selFps}fps\n$advice"
     }
 
     private fun requestMaxRefreshRate() {
@@ -225,19 +309,13 @@ class RemoteControlActivity : AppCompatActivity() {
     }
 
     private fun mapTouchToVideoRatio(vx: Float, vy: Float): Pair<Float, Float>? {
-        val vw = surfaceView.width.toFloat()
-        val vh = surfaceView.height.toFloat()
+        val vw = surfaceView.width.toFloat(); val vh = surfaceView.height.toFloat()
         if (vw <= 1f || vh <= 1f) return null
         if (videoW <= 0 || videoH <= 0) return (vx / vw).coerceIn(0f, 1f) to (vy / vh).coerceIn(0f, 1f)
-
-        val viewAspect = vw / vh
-        val videoAspect = videoW.toFloat() / videoH.toFloat()
+        val viewAspect = vw / vh; val videoAspect = videoW.toFloat() / videoH.toFloat()
         val drawW: Float; val drawH: Float; val left: Float; val top: Float
-        if (videoAspect > viewAspect) {
-            drawW = vw; drawH = vw / videoAspect; left = 0f; top = (vh - drawH) / 2f
-        } else {
-            drawH = vh; drawW = vh * videoAspect; top = 0f; left = (vw - drawW) / 2f
-        }
+        if (videoAspect > viewAspect) { drawW = vw; drawH = vw / videoAspect; left = 0f; top = (vh - drawH) / 2f }
+        else { drawH = vh; drawW = vh * videoAspect; top = 0f; left = (vw - drawW) / 2f }
         return ((vx - left) / drawW).coerceIn(0f, 1f) to ((vy - top) / drawH).coerceIn(0f, 1f)
     }
 
@@ -249,9 +327,10 @@ class RemoteControlActivity : AppCompatActivity() {
             .collection("devices").document(targetId)
             .collection("webrtc").document(sessionId)
 
+        val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
         txtHint.visibility = View.VISIBLE
-        txtHint.text = "WebRTC 原寸120fps 接続中...\n相手スマホで「🖥️ 画面共有ON」にしてください"
-        txtStatus.text = "🔄 接続中..."
+        txtHint.text = "接続中（$resLabel / ${selFps}fps）...\n相手スマホで「🖥️ 画面共有ON」にしてください"
+        txtStatus.text = "🔄 接続中 ($resLabel ${selFps}fps)..."
 
         val factory = WebRtcCore.factory(this)
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
@@ -266,7 +345,7 @@ class RemoteControlActivity : AppCompatActivity() {
                             statsHandler.postDelayed(statsRunnable, 1000L)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> txtStatus.text = "🟡 再接続中..."
-                        PeerConnection.IceConnectionState.FAILED -> txtStatus.text = "🔴 接続失敗（右上🔄で再試行）"
+                        PeerConnection.IceConnectionState.FAILED -> txtStatus.text = "🔴 接続失敗（⚙️設定を下げるか🔄で再試行）"
                         else -> {}
                     }
                 }
@@ -295,7 +374,6 @@ class RemoteControlActivity : AppCompatActivity() {
         )
         dataChannel = pc.createDataChannel("control", DataChannel.Init().apply { ordered = true })
 
-        val (preset, _) = presetInfo(qualityIdx)
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(offer: SessionDescription?) {
                 offer ?: return
@@ -307,7 +385,15 @@ class RemoteControlActivity : AppCompatActivity() {
                             "createdAt" to FieldValue.serverTimestamp()
                         )
                     ).addOnSuccessListener {
-                        sendFirestoreCommand("webrtc_join", mapOf("sessionId" to sessionId, "preset" to preset))
+                        sendFirestoreCommand(
+                            "webrtc_join",
+                            mapOf(
+                                "sessionId" to sessionId,
+                                "shortSide" to selShortSide,
+                                "fps" to selFps,
+                                "priority" to selPriority
+                            )
+                        )
                     }
                 }, offer)
             }
