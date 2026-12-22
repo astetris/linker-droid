@@ -24,7 +24,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.3.1").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.3.2").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -189,7 +189,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.3.1";
+    $("adminVersionInput").value = d.latestVersion || "1.3.2";
   }, () => {}));
 }
 
@@ -330,7 +330,7 @@ async function startWebRtcViewer() {
   const offer = await pc.createOffer();
   await pc.setLocalDescription(offer);
   await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
-  await sendCommand("webrtc_join", { sessionId, preset: $("webRtcQuality").value }, true);
+  await sendCommand("webrtc_join", { sessionId, priority: $("rtcPriority").value, shortSide: Number($("rtcRes").value), fps: Number($("rtcFps").value) }, true);
 
   let applied = false;
   webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
@@ -359,10 +359,14 @@ async function startWebRtcViewer() {
 
 $("webRtcStartBtn").onclick = startWebRtcViewer;
 $("webRtcStopBtn").onclick = stopWebRtcViewer;
-$("webRtcQuality").onchange = (e) => {
-  sendWebRtcControl({ type: "quality", preset: e.target.value }, null, {});
-  showToast("画質プリセットを変更しました");
-};
+document.querySelectorAll(".web-pre").forEach((btn) => {
+  btn.onclick = () => {
+    $("rtcPriority").value = btn.dataset.p;
+    $("rtcRes").value = btn.dataset.r;
+    $("rtcFps").value = btn.dataset.f;
+    showToast(`プリセット選択: ${btn.textContent}（「接続」を押して開始）`);
+  };
+});
 $("webNavWake").onclick = () => {
   sendWebRtcControl({ type: "wake" }, "wake_screen", {});
   showToast("画面点灯コマンドを送信しました");
@@ -521,6 +525,6 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.3.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.3.2", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
