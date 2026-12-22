@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LinkerDroid Web - リンカードロイド</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="./icon.svg" />
+  <meta name="theme-color" content="#0f172a" />
+  <link rel="stylesheet" href="./css/style.css" />
+</head>
+<body>
+  <!-- Auth View -->
+  <section id="auth-view" class="auth-wrap">
+    <div class="auth-card">
+      <div class="auth-head">
+        <img src="./icon.svg" alt="LinkerDroid" />
+        <div>
+          <h1>リンカードロイド</h1>
+          <p>LinkerDroid Web Control Cockpit</p>
+        </div>
+      </div>
+      <div class="stack">
+        <input id="auth-email" type="email" placeholder="メールアドレス" autocomplete="email" />
+        <input id="auth-password" type="password" placeholder="パスワード（6文字以上）" autocomplete="current-password" />
+        <div class="row">
+          <button id="btn-login-email" class="btn" style="flex:1;">ログイン</button>
+          <button id="btn-signup-email" class="btn btn-sub" style="flex:1;">新規登録</button>
+        </div>
+        <button id="btn-login-google" class="btn btn-sub" style="width:100%;">Google アカウントでログイン</button>
+        <button id="btn-reset-pw" class="btn btn-sub btn-sm" style="width:100%;">パスワードを忘れた場合</button>
+        <p id="auth-error" class="muted" style="color:var(--danger); margin:0;"></p>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main App View -->
+  <div id="app-view" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <img src="./icon.svg" alt="LD" />
+        <span>LinkerDroid</span>
+        <span id="active-device-pill" class="pill">端末未選択</span>
+      </div>
+      <div class="topbar-right">
+        <select id="theme-select" style="width:auto; padding:6px 10px; font-size:0.82rem;">
+          <option value="dark">ダーク</option>
+          <option value="cyber">サイバー</option>
+          <option value="light">ライト</option>
+        </select>
+        <span id="admin-badge" class="pill pill-admin hidden">ADMIN</span>
+        <span id="user-email-label" class="muted"></span>
+      </div>
+    </header>
+
+    <div id="system-banner" class="banner hidden">
+      <span id="system-banner-text"></span>
+      <button id="btn-close-banner" class="btn btn-sub btn-sm">閉じる</button>
+    </div>
+
+    <div class="app-shell">
+      <nav class="sidebar">
+        <button class="nav-btn active" data-tab="dashboard">📊 ダッシュボード</button>
+        <button class="nav-btn" data-tab="files">📁 ファイル転送</button>
+        <button class="nav-btn" data-tab="remote">🎮 リモコン・探索</button>
+        <button class="nav-btn" data-tab="clipboard">📋 クリップボード</button>
+        <button class="nav-btn" data-tab="timeline">💬 タイムライン</button>
+        <button class="nav-btn" data-tab="settings">⚙️ 設定・更新</button>
+        <button id="nav-admin" class="nav-btn hidden" data-tab="admin">🛡️ 管理者パネル</button>
+      </nav>
+
+      <main class="main">
+        <!-- Multi-Device Selector -->
+        <div class="device-strip">
+          <div id="device-list" class="row" style="flex-wrap:nowrap;"></div>
+          <button id="btn-register-web-device" class="btn btn-sub btn-sm" style="flex-shrink:0;">＋ このブラウザを端末登録</button>
+        </div>
+
+        <!-- TAB: Dashboard -->
+        <section id="tab-dashboard" class="tab-panel">
+          <div class="grid-3">
+            <div class="card">
+              <div class="muted">バッテリー / 温度</div>
+              <div id="m-battery" class="metric-val">--%</div>
+              <div class="progress"><div id="m-battery-bar"></div></div>
+              <div id="m-temp" class="muted" style="margin-top:6px;">状態: -- / 温度: --℃</div>
+            </div>
+            <div class="card">
+              <div class="muted">ストレージ / RAM</div>
+              <div id="m-storage" class="metric-val">-- GB</div>
+              <div class="progress"><div id="m-ram-bar"></div></div>
+              <div id="m-ram" class="muted" style="margin-top:6px;">RAM使用率: --%</div>
+            </div>
+            <div class="card">
+              <div class="muted">ネットワーク / 端末情報</div>
+              <div id="m-wifi" class="metric-val" style="font-size:1.15rem;">--</div>
+              <div id="m-ip" class="muted">IP: --</div>
+              <div id="m-model" class="muted">モデル: --</div>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2>
+              <span>クイック操作</span>
+              <span id="m-status" class="pill">待機中</span>
+            </h2>
+            <div class="row">
+              <button id="qa-ping" class="btn">📡 接続テスト (Ping)</button>
+              <button id="qa-find" class="btn btn-warn">🔔 端末を鳴らす</button>
+              <button id="qa-open-local" class="btn btn-sub">📂 ローカルファイル画面を開く</button>
+              <button id="qa-rename-device" class="btn btn-sub">✏️ 端末名変更</button>
+              <button id="qa-delete-device" class="btn btn-danger">🗑️ 端末削除</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h2><span>最近の遠隔コマンド実行ログ</span></h2>
+            <div id="cmd-log-list" class="item-list">
+              <div class="muted">コマンド履歴はまだありません。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: Files -->
+        <section id="tab-files" class="tab-panel hidden">
+          <div class="card">
+            <h2>
+              <span>ローカル高速ファイル転送</span>
+              <span id="file-server-url" class="pill">IP未取得</span>
+            </h2>
+            <p class="muted" style="margin-top:0;">
+              同じWi-Fi内のスマホ内蔵サーバーへ直接アクセスし、容量無制限・Firebase無料枠消費ゼロでファイルを送受信します。
+            </p>
+            <div class="row" style="margin-bottom:12px;">
+              <button id="btn-open-local-manager" class="btn">🚀 スマホ内蔵ファイル画面を直接開く（推奨・爆速）</button>
+              <button id="btn-refresh-files" class="btn btn-sub">🔄 この画面で一覧読込</button>
+            </div>
+            <div class="muted" style="font-size:0.8rem;">
+              ※HTTPSサイトからローカルHTTP（192.168.x.x）への直接通信がブラウザでブロックされる場合は、「スマホ内蔵ファイル画面を直接開く」を使うと制限なしでプレビュー・一括転送・ZIP取得が可能です。
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>
+              <span>フォルダ: <code id="file-current-path">/</code></span>
+              <button id="btn-file-up" class="btn btn-sub btn-sm">⬆️ 上の階層へ</button>
+            </h3>
+            <div class="row" style="margin-bottom:12px;">
+              <input id="file-upload-input" type="file" multiple style="flex:1;" />
+              <button id="btn-file-upload" class="btn">⬆️ スマホへ送信</button>
+            </div>
+            <div id="upload-progress" class="muted" style="margin-bottom:8px;"></div>
+            <div id="file-list" class="item-list">
+              <div class="muted">Android端末が同じWi-Fiでオンラインのときに「一覧読込」または「直接開く」を使用してください。</div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: Remote -->
+        <section id="tab-remote" class="tab-panel hidden">
+          <div class="grid-2">
+            <div class="card">
+              <h2><span>🔔 端末を探す（強アラーム＆ライト）</span></h2>
+              <p class="muted" style="margin-top:0;">マナーモード中でも最大音量アラームやLEDフラッシュ点滅で端末を見つけます。</p>
+              <div class="row">
+                <button id="btn-find-both" class="btn btn-warn">🚨 音＋ライト同時発動</button>
+                <button id="btn-alarm-on" class="btn btn-sub">🔊 アラームON</button>
+                <button id="btn-alarm-off" class="btn btn-danger">🔇 アラーム停止</button>
+                <button id="btn-flash-on" class="btn btn-sub">🔦 ライト点滅ON</button>
+                <button id="btn-flash-off" class="btn btn-sub">ライトOFF</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2><span>🌐 リモートURLオープン</span></h2>
+              <p class="muted" style="margin-top:0;">指定したURLを相手スマホのブラウザや対応アプリで即起動します。</p>
+              <div class="stack">
+                <input id="remote-url-input" type="url" placeholder="https://..." />
+                <button id="btn-send-url" class="btn">スマホで開く</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2><span>🎵 リモートメディア＆音量操作</span></h2>
+              <div class="row" style="margin-bottom:14px;">
+                <button id="btn-media-prev" class="btn btn-sub">⏮️ 前の曲</button>
+                <button id="btn-media-play" class="btn">⏯️ 再生 / 一時停止</button>
+                <button id="btn-media-next" class="btn btn-sub">⏭️ 次の曲</button>
+              </div>
+              <div class="slider-row">
+                <span>メディア</span>
+                <input id="vol-media" type="range" min="0" max="100" value="50" />
+                <span id="vol-media-val">50%</span>
+                <button class="btn btn-sm btn-vol" data-stream="media">適用</button>
+              </div>
+              <div class="slider-row">
+                <span>着信音</span>
+                <input id="vol-ring" type="range" min="0" max="100" value="50" />
+                <span id="vol-ring-val">50%</span>
+                <button class="btn btn-sm btn-vol" data-stream="ring">適用</button>
+              </div>
+              <div class="slider-row">
+                <span>アラーム</span>
+                <input id="vol-alarm" type="range" min="0" max="100" value="80" />
+                <span id="vol-alarm-val">80%</span>
+                <button class="btn btn-sm btn-vol" data-stream="alarm">適用</button>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2><span>💬 リモートトースト＆バイブ送信</span></h2>
+              <div class="stack">
+                <input id="toast-msg-input" type="text" placeholder="スマホ画面に表示するメッセージ" />
+                <button id="btn-send-toast" class="btn">画面にトースト表示</button>
+                <div class="row" style="margin-top:6px;">
+                  <select id="vibe-pattern-select" style="flex:1;">
+                    <option value="short">短いバイブ (ピッ)</option>
+                    <option value="double">2回バイブ (ブブッ)</option>
+                    <option value="long">長いバイブ (ブーーー)</option>
+                    <option value="sos">SOSパターン</option>
+                  </select>
+                  <button id="btn-send-vibe" class="btn btn-sub">📳 バイブ実行</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: Clipboard -->
+        <section id="tab-clipboard" class="tab-panel hidden">
+          <div class="card">
+            <h2><span>📋 クリップボード双方向同期＆履歴</span></h2>
+            <div class="stack">
+              <textarea id="clip-input" placeholder="スマホへ送りたいテキストやURLを入力..."></textarea>
+              <div class="row">
+                <button id="btn-clip-send" class="btn">📤 同期＆選択端末にコピー</button>
+                <button id="btn-clip-paste-browser" class="btn btn-sub">📥 この端末のクリップボードから貼付</button>
+                <button id="btn-clip-clear-all" class="btn btn-danger btn-sm">履歴を全削除</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <h3><span>同期履歴</span></h3>
+            <div id="clip-list" class="item-list"></div>
+          </div>
+        </section>
+
+        <!-- TAB: Timeline -->
+        <section id="tab-timeline" class="tab-panel hidden">
+          <div class="card">
+            <h2><span>💬 自分用タイムライン（端末間メモ＆画像）</span></h2>
+            <div class="stack">
+              <textarea id="tl-input" placeholder="メモ・リンク・メモ画像を端末間でポンポン共有..."></textarea>
+              <div class="row">
+                <input id="tl-image-input" type="file" accept="image/*" style="flex:1;" />
+                <button id="btn-tl-send" class="btn">送信</button>
+              </div>
+              <div id="tl-image-preview" class="hidden"></div>
+            </div>
+          </div>
+          <div id="tl-list" class="item-list"></div>
+        </section>
+
+        <!-- TAB: Settings & Updates -->
+        <section id="tab-settings" class="tab-panel hidden">
+          <div class="grid-2">
+            <div class="card">
+              <h2><span>📦 アプリ更新＆Android APK取得</span></h2>
+              <p class="muted" style="margin-top:0;">現在のWeb版: <strong id="current-ver-label">v1.0.0</strong></p>
+              <div id="latest-release-info" class="muted" style="margin-bottom:12px;">GitHub Releases の最新状態を確認できます。</div>
+              <div class="row">
+                <button id="btn-check-update" class="btn btn-sub">🔄 最新リリースを確認</button>
+                <a id="btn-download-apk" class="btn hidden" target="_blank" rel="noopener">⬇️ 最新APKをダウンロード</a>
+              </div>
+            </div>
+
+            <div class="card">
+              <h2><span>🔐 アカウント＆セキュリティ管理</span></h2>
+              <div id="account-providers" class="muted" style="margin-bottom:12px;">連携状態を確認中...</div>
+              <div class="row">
+                <button id="btn-link-google" class="btn btn-sub">Google連携を追加</button>
+                <button id="btn-unlink-google" class="btn btn-sub">Google連携を解除</button>
+                <button id="btn-logout" class="btn btn-warn">ログアウト</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="card" style="border-color:var(--danger);">
+            <h2 style="color:var(--danger);"><span>⚠️ クラウドデータ初期化（2段階確認）</span></h2>
+            <p class="muted" style="margin-top:0;">登録済み端末・クリップボード履歴・タイムライン・コマンド履歴をすべて削除します。</p>
+            <button id="btn-reset-step1" class="btn btn-danger">データ初期化を開始する</button>
+            <div id="reset-confirm-box" class="stack hidden" style="margin-top:12px;">
+              <p class="muted" style="margin:0;">確認のため <strong>RESET</strong> と入力して実行ボタンを押してください。</p>
+              <input id="reset-confirm-input" type="text" placeholder="RESET と入力" />
+              <div class="row">
+                <button id="btn-reset-execute" class="btn btn-danger">本当にすべて削除する</button>
+                <button id="btn-reset-cancel" class="btn btn-sub">キャンセル</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- TAB: Admin -->
+        <section id="tab-admin" class="tab-panel hidden">
+          <div class="grid-2">
+            <div class="card">
+              <h2><span>📢 システムお知らせ配信</span></h2>
+              <div class="stack">
+                <input id="admin-banner-input" type="text" placeholder="全画面上部に表示するお知らせ（空で非表示）" />
+                <input id="admin-min-version" type="text" placeholder="推奨アプリバージョン (例: 1.0.0)" />
+                <button id="btn-admin-save-config" class="btn">設定を保存・配信</button>
+              </div>
+            </div>
+            <div class="card">
+              <h2><span>🩺 Firebase / システム診断</span></h2>
+              <button id="btn-admin-diag" class="btn btn-sub" style="margin-bottom:10px;">疎通チェック実行</button>
+              <pre id="admin-diag-out" class="muted" style="background:var(--bg-sub); padding:10px; border-radius:10px; overflow:auto; margin:0;">未実行</pre>
+            </div>
+          </div>
+          <div class="card">
+            <h2><span>📱 登録端末ステータス詳細</span></h2>
+            <div id="admin-devices-table" class="item-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="ui-toast" class="ui-toast hidden"></div>
+  <div id="img-modal" class="modal hidden">
+    <img id="img-modal-src" src="" alt="Preview" />
+  </div>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>
