@@ -444,3 +444,101 @@ $("adminSaveBtn").onclick = async () => {
   try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.2.0", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
+
+
+// ===== v1.2 画面共有・遠隔タッチ =====
+let scrLanTimer = null;
+let scrCloudUnsub = null;
+let scrKeepTimer = null;
+let scrMode = "lan";
+
+function stopScreenViewer() {
+  if (scrLanTimer) { clearInterval(scrLanTimer); scrLanTimer = null; }
+  if (scrKeepTimer) { clearInterval(scrKeepTimer); scrKeepTimer = null; }
+  if (scrCloudUnsub) { scrCloudUnsub(); scrCloudUnsub = null; }
+  $("scrStatus").textContent = "停止中";
+}
+
+function sendScreenControl(lanObj, fsType, fsPayload) {
+  const d = getSelectedDevice();
+  if (!d) return;
+  if (scrMode === "lan" && d.localIp) {
+    fetch(`http://${d.localIp}:${d.serverPort || 8080}/api/control?token=${encodeURIComponent(d.serverToken || "")}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(lanObj)
+    }).catch(() => sendCommand(fsType, fsPayload));
+  } else {
+    sendCommand(fsType, fsPayload);
+  }
+}
+
+$("scrStartLanBtn").onclick = () => {
+  stopScreenViewer();
+  const d = getSelectedDevice();
+  if (!d?.localIp) return showToast("ローカルIPがありません。クラウド視聴を使ってください");
+  scrMode = "lan";
+  $("scrStatus").textContent = `🚀 LAN高速配信中 (${d.localIp}) - クリックでタップ、ドラッグでスワイプ`;
+  const img = $("remoteScreenImg");
+  const loadFrame = () => {
+    img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/screen/frame?token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`;
+  };
+  loadFrame();
+  scrLanTimer = setInterval(loadFrame, 320);
+};
+
+$("scrStartCloudBtn").onclick = () => {
+  stopScreenViewer();
+  const d = getSelectedDevice();
+  if (!d || !currentUser) return showToast("端末を選択してください");
+  scrMode = "cloud";
+  $("scrStatus").textContent = "☁️ クラウド中継視聴中 - クリックでタップ、ドラッグでスワイプ";
+  sendCommand("screen_keepalive");
+  scrKeepTimer = setInterval(() => sendCommand("screen_keepalive"), 18000);
+  scrCloudUnsub = onSnapshot(doc(db, "users", currentUser.uid, "devices", d.id, "meta", "screen"), (snap) => {
+    if (snap.exists() && snap.data().imageData) {
+      $("remoteScreenImg").src = snap.data().imageData;
+    }
+  });
+};
+
+$("scrStopBtn").onclick = stopScreenViewer;
+
+let pDown = null;
+const rImg = $("remoteScreenImg");
+function imgRatio(ev) {
+  const rect = rImg.getBoundingClientRect();
+  return {
+    x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
+    y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)),
+    cx: ev.clientX, cy: ev.clientY, t: Date.now()
+  };
+}
+rImg.addEventListener("pointerdown", (e) => { pDown = imgRatio(e); });
+rImg.addEventListener("pointerup", (e) => {
+  if (!pDown) return;
+  const pUp = imgRatio(e);
+  const dist = Math.hypot(pUp.cx - pDown.cx, pUp.cy - pDown.cy);
+  if (dist < 14) {
+    sendScreenControl({ type: "tap", x: pUp.x, y: pUp.y }, "remote_tap", { x: pUp.x, y: pUp.y });
+  } else {
+    const dur = Math.min(900, Math.max(100, pUp.t - pDown.t));
+    sendScreenControl(
+      { type: "swipe", x1: pDown.x, y1: pDown.y, x2: pUp.x, y2: pUp.y, duration: dur },
+      "remote_swipe",
+      { x1: pDown.x, y1: pDown.y, x2: pUp.x, y2: pUp.y, duration: dur }
+    );
+  }
+  pDown = null;
+});
+
+$("webNavBack").onclick = () => sendScreenControl({ type: "nav", action: "back" }, "remote_nav", { action: "back" });
+$("webNavHome").onclick = () => sendScreenControl({ type: "nav", action: "home" }, "remote_nav", { action: "home" });
+$("webNavRecents").onclick = () => sendScreenControl({ type: "nav", action: "recents" }, "remote_nav", { action: "recents" });
+$("webNavNotif").onclick = () => sendScreenControl({ type: "nav", action: "notifications" }, "remote_nav", { action: "notifications" });
+$("webRemoteTextBtn").onclick = () => {
+  const text = $("webRemoteTextInput").value;
+  if (!text) return;
+  sendScreenControl({ type: "text", text }, "remote_text", { text });
+  $("webRemoteTextInput").value = "";
+};
