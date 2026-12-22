@@ -1,14 +1,14 @@
 {
-  "name": "LinkerDroid Web",
+  "name": "リンカードロイド Web",
   "short_name": "LinkerDroid",
-  "description": "リンカードロイド - マルチ端末遠隔管理・ファイル連携コックピット",
-  "start_url": "./index.html",
+  "description": "Android遠隔管理・爆速ファイル連携スイート",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#0b1120",
-  "theme_color": "#0f172a",
+  "theme_color": "#38bdf8",
   "icons": [
     {
-      "src": "./icon.svg",
+      "src": "icon.svg",
       "sizes": "any",
       "type": "image/svg+xml",
       "purpose": "any maskable"
