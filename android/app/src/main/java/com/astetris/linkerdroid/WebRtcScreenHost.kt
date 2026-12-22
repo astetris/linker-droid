@@ -27,11 +27,15 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
+import java.util.concurrent.Executors
 
 object WebRtcScreenHost {
 
     @Volatile var isCapturing = false
         private set
+
+    // WebRTC操作はすべてこの単一バックグラウンドスレッドに集約（メインスレッドを絶対に止めない）
+    private val rtcExecutor = Executors.newSingleThreadExecutor()
 
     private var capturer: ScreenCapturerAndroid? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
@@ -45,20 +49,24 @@ object WebRtcScreenHost {
 
     private var rawW = 1080
     private var rawH = 2400
-
-    // 現在の適用値（起動時は負荷の低い 720p / 60fps で安全待機）
-    private var appliedW = 720
-    private var appliedH = 1280
     private var appliedFps = 60
     private var curMaxBitrateBps = 5_000_000
     private var curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
 
     private val db by lazy { FirebaseFirestore.getInstance() }
 
-    @Synchronized
-    fun startCapture(context: Context, projectionData: Intent, onStopped: () -> Unit = {}): Boolean {
-        stopCapture()
+    fun startCapture(context: Context, projectionData: Intent, onStateChanged: () -> Unit = {}): Boolean {
         val ctx = context.applicationContext
+        rtcExecutor.execute {
+            val ok = startCaptureInternal(ctx, projectionData, onStateChanged)
+            isCapturing = ok
+            onStateChanged()
+        }
+        return true
+    }
+
+    private fun startCaptureInternal(ctx: Context, projectionData: Intent, onStateChanged: () -> Unit): Boolean {
+        stopCaptureInternal()
         WebRtcCore.ensureInit(ctx)
 
         val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -73,8 +81,10 @@ object WebRtcScreenHost {
             rawH = dm.heightPixels.coerceAtLeast(360)
         }
 
-        val (capW, capH) = calcCaptureSize(720)
-        appliedW = capW; appliedH = capH; appliedFps = 60
+        // VirtualDisplayは初回1回だけ作成し、以降は二度と作り直さない（Android 14〜16フリーズ防止）
+        val (baseW, baseH) = calcCaptureSize(1280)
+        val (initW, initH) = calcCaptureSize(720)
+        appliedFps = 60
         curMaxBitrateBps = 5_000_000
         curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
 
@@ -85,13 +95,15 @@ object WebRtcScreenHost {
             val source = factory.createVideoSource(false)
             val screenCap = ScreenCapturerAndroid(projectionData, object : MediaProjection.Callback() {
                 override fun onStop() {
-                    stopCapture()
-                    onStopped()
+                    rtcExecutor.execute {
+                        stopCaptureInternal()
+                        onStateChanged()
+                    }
                 }
             })
             screenCap.initialize(helper, ctx, source.capturerObserver)
-            screenCap.startCapture(capW, capH, appliedFps)
-            try { source.adaptOutputFormat(capW, capH, appliedFps) } catch (_: Exception) {}
+            screenCap.startCapture(baseW, baseH, 60)
+            try { source.adaptOutputFormat(initW, initH, 60) } catch (_: Exception) {}
 
             val track = factory.createVideoTrack("ld_screen_v1", source)
             track.setEnabled(true)
@@ -100,10 +112,9 @@ object WebRtcScreenHost {
             videoSource = source
             capturer = screenCap
             videoTrack = track
-            isCapturing = true
             true
         } catch (_: Exception) {
-            stopCapture()
+            stopCaptureInternal()
             false
         }
     }
@@ -129,7 +140,7 @@ object WebRtcScreenHost {
                 fps >= 60 -> 10.5
                 else -> 6.0
             }
-            else -> when { // 原寸
+            else -> when {
                 fps >= 120 -> 20.0
                 fps >= 60 -> 14.0
                 else -> 8.5
@@ -139,13 +150,14 @@ object WebRtcScreenHost {
         return (boosted * 1_000_000.0).toInt().coerceIn(1_200_000, 24_000_000)
     }
 
-    fun applyStreamConfig(shortSide: Int, fps: Int, priority: String, customBitrateKbps: Int = 0) {
-        val safeShort = shortSide.coerceIn(360, 1440)
+    private fun applyStreamConfigInternal(shortSide: Int, fps: Int, priority: String, customBitrateKbps: Int) {
+        val safeShort = shortSide.coerceIn(360, 1280)
         val safeFps = fps.coerceIn(15, 120)
+        appliedFps = safeFps
         curDegradation = when (priority) {
             "quality" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
             "balanced" -> RtpParameters.DegradationPreference.BALANCED
-            else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE // smooth（固まりにくい）
+            else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
         }
         curMaxBitrateBps = if (customBitrateKbps > 0) {
             (customBitrateKbps * 1000).coerceIn(1_000_000, 24_000_000)
@@ -153,12 +165,9 @@ object WebRtcScreenHost {
             computeSafeBitrateBps(safeShort, safeFps, priority)
         }
 
+        // changeCaptureFormatは使わず、WebRTC内部スケーラーのみで安全に解像度・FPS変更
         val (w, h) = calcCaptureSize(safeShort)
-        if (w != appliedW || h != appliedH || safeFps != appliedFps) {
-            appliedW = w; appliedH = h; appliedFps = safeFps
-            try { capturer?.changeCaptureFormat(w, h, safeFps) } catch (_: Exception) {}
-            try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Exception) {}
-        }
+        try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Exception) {}
         applyBitrateToSender()
     }
 
@@ -169,7 +178,6 @@ object WebRtcScreenHost {
             params.degradationPreference = curDegradation
             params.encodings?.forEach { enc ->
                 enc.maxBitrateBps = curMaxBitrateBps
-                // 最小ビットレートは低めに抑えて回線詰まりによるフリーズを防止
                 enc.minBitrateBps = 300_000
                 enc.maxFramerate = appliedFps
                 enc.scaleResolutionDownBy = 1.0
@@ -208,103 +216,126 @@ object WebRtcScreenHost {
         priority: String = "smooth",
         bitrateKbps: Int = 0
     ) {
-        val sessionRef = db.collection("users").document(uid)
-            .collection("devices").document(deviceId)
-            .collection("webrtc").document(sessionId)
-
-        if (!isCapturing || videoTrack == null) {
-            sessionRef.set(mapOf("status" to "screen_share_off"), SetOptions.merge())
-            return
-        }
-
-        // 接続を作る「前」に指定設定へクリーンに切り替え
-        closePeerOnly()
-        applyStreamConfig(shortSide, fps, priority, bitrateKbps)
-
         val ctx = context.applicationContext
-        val factory = WebRtcCore.factory(ctx)
+        rtcExecutor.execute {
+            val sessionRef = db.collection("users").document(uid)
+                .collection("devices").document(deviceId)
+                .collection("webrtc").document(sessionId)
 
-        val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
-            override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
-                if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
-                    applyBitrateToSender()
-                } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
-                    closePeerOnly()
+            val track = videoTrack
+            if (!isCapturing || track == null) {
+                sessionRef.set(mapOf("status" to "screen_share_off"), SetOptions.merge())
+                return@execute
+            }
+
+            closePeerOnlyInternal()
+            applyStreamConfigInternal(shortSide, fps, priority, bitrateKbps)
+
+            val factory = WebRtcCore.factory(ctx)
+            var createdPc: PeerConnection? = null
+
+            val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
+                override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
+                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                    if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
+                        rtcExecutor.execute { if (peerConnection === createdPc) applyBitrateToSender() }
+                    } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
+                        rtcExecutor.execute { if (peerConnection === createdPc) closePeerOnlyInternal() }
+                    }
+                }
+                override fun onIceConnectionReceivingChange(b: Boolean) {}
+                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
+                override fun onIceCandidate(c: IceCandidate?) {
+                    c ?: return
+                    sessionRef.collection("hostCandidates").add(
+                        mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
+                    )
+                }
+                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
+                override fun onAddStream(s: MediaStream?) {}
+                override fun onRemoveStream(s: MediaStream?) {}
+                override fun onDataChannel(dc: DataChannel?) {
+                    dc ?: return
+                    rtcExecutor.execute {
+                        if (peerConnection !== createdPc) return@execute
+                        controlChannel = dc
+                        dc.registerObserver(object : DataChannel.Observer {
+                            override fun onBufferedAmountChange(prev: Long) {}
+                            override fun onStateChange() {}
+                            override fun onMessage(buffer: DataChannel.Buffer) {
+                                val data = buffer.data
+                                val bytes = ByteArray(data.remaining())
+                                data.get(bytes)
+                                handleControlJson(ctx, String(bytes, Charsets.UTF_8))
+                            }
+                        })
+                    }
+                }
+                override fun onRenegotiationNeeded() {}
+                override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {}
+            }) ?: return@execute
+
+            createdPc = pc
+            peerConnection = pc
+            videoSender = pc.addTrack(track, listOf("ld_stream"))
+            applyBitrateToSender()
+
+            sessionRef.get().addOnSuccessListener { snap ->
+                @Suppress("UNCHECKED_CAST")
+                val offerMap = snap.get("offer") as? Map<String, Any> ?: return@addOnSuccessListener
+                val offerSdp = offerMap["sdp"] as? String ?: return@addOnSuccessListener
+
+                rtcExecutor.execute {
+                    if (peerConnection !== createdPc) return@execute
+                    val remoteSdp = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
+                    pc.setRemoteDescription(simpleSdpObserver {
+                        rtcExecutor.execute {
+                            if (peerConnection !== createdPc) return@execute
+                            pc.createAnswer(object : SdpObserver {
+                                override fun onCreateSuccess(ans: SessionDescription?) {
+                                    ans ?: return
+                                    rtcExecutor.execute {
+                                        if (peerConnection !== createdPc) return@execute
+                                        val boostedSdp = injectBitrateSdp(ans.description, curMaxBitrateBps / 1000)
+                                        val boostedAns = SessionDescription(ans.type, boostedSdp)
+                                        pc.setLocalDescription(simpleSdpObserver {
+                                            rtcExecutor.execute {
+                                                if (peerConnection !== createdPc) return@execute
+                                                applyBitrateToSender()
+                                                sessionRef.set(
+                                                    mapOf(
+                                                        "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
+                                                        "status" to "answered",
+                                                        "updatedAt" to FieldValue.serverTimestamp()
+                                                    ),
+                                                    SetOptions.merge()
+                                                )
+                                            }
+                                        }, boostedAns)
+                                    }
+                                }
+                                override fun onSetSuccess() {}
+                                override fun onCreateFailure(e: String?) {}
+                                override fun onSetFailure(e: String?) {}
+                            }, MediaConstraints())
+                        }
+                    }, remoteSdp)
                 }
             }
-            override fun onIceConnectionReceivingChange(b: Boolean) {}
-            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
-            override fun onIceCandidate(c: IceCandidate?) {
-                c ?: return
-                sessionRef.collection("hostCandidates").add(
-                    mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
-                )
-            }
-            override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
-            override fun onAddStream(s: MediaStream?) {}
-            override fun onRemoveStream(s: MediaStream?) {}
-            override fun onDataChannel(dc: DataChannel?) {
-                dc ?: return
-                controlChannel = dc
-                dc.registerObserver(object : DataChannel.Observer {
-                    override fun onBufferedAmountChange(prev: Long) {}
-                    override fun onStateChange() {}
-                    override fun onMessage(buffer: DataChannel.Buffer) {
-                        val data = buffer.data
-                        val bytes = ByteArray(data.remaining())
-                        data.get(bytes)
-                        handleControlJson(ctx, String(bytes, Charsets.UTF_8))
-                    }
-                })
-            }
-            override fun onRenegotiationNeeded() {}
-            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {}
-        }) ?: return
 
-        peerConnection = pc
-        videoSender = pc.addTrack(videoTrack, listOf("ld_stream"))
-        applyBitrateToSender()
-
-        sessionRef.get().addOnSuccessListener { snap ->
-            @Suppress("UNCHECKED_CAST")
-            val offerMap = snap.get("offer") as? Map<String, Any> ?: return@addOnSuccessListener
-            val offerSdp = offerMap["sdp"] as? String ?: return@addOnSuccessListener
-            val remoteSdp = SessionDescription(SessionDescription.Type.OFFER, offerSdp)
-
-            pc.setRemoteDescription(simpleSdpObserver {
-                pc.createAnswer(object : SdpObserver {
-                    override fun onCreateSuccess(ans: SessionDescription?) {
-                        ans ?: return
-                        val boostedSdp = injectBitrateSdp(ans.description, curMaxBitrateBps / 1000)
-                        val boostedAns = SessionDescription(ans.type, boostedSdp)
-                        pc.setLocalDescription(simpleSdpObserver {
-                            applyBitrateToSender()
-                            sessionRef.set(
-                                mapOf(
-                                    "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
-                                    "status" to "answered",
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                ),
-                                SetOptions.merge()
-                            )
-                        }, boostedAns)
-                    }
-                    override fun onSetSuccess() {}
-                    override fun onCreateFailure(e: String?) {}
-                    override fun onSetFailure(e: String?) {}
-                }, MediaConstraints())
-            }, remoteSdp)
-        }
-
-        viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
-            snaps?.documentChanges?.forEach { dc ->
-                if (dc.type == DocumentChange.Type.ADDED) {
+            viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
+                val added = snaps?.documentChanges?.filter { it.type == DocumentChange.Type.ADDED }?.mapNotNull { dc ->
                     val d = dc.document
-                    val sdpMid = d.getString("sdpMid") ?: return@forEach
+                    val mid = d.getString("sdpMid") ?: return@mapNotNull null
                     val idx = (d.getLong("sdpMLineIndex") ?: 0L).toInt()
-                    val cand = d.getString("candidate") ?: return@forEach
-                    peerConnection?.addIceCandidate(IceCandidate(sdpMid, idx, cand))
+                    val cand = d.getString("candidate") ?: return@mapNotNull null
+                    IceCandidate(mid, idx, cand)
+                } ?: return@addSnapshotListener
+                if (added.isNotEmpty()) {
+                    rtcExecutor.execute {
+                        if (peerConnection !== createdPc) return@execute
+                        added.forEach { pc.addIceCandidate(it) }
+                    }
                 }
             }
         }
@@ -342,20 +373,23 @@ object WebRtcScreenHost {
         } catch (_: Exception) {}
     }
 
-    @Synchronized
-    fun closePeerOnly() {
+    private fun closePeerOnlyInternal() {
         viewerCandListener?.remove(); viewerCandListener = null
         try { controlChannel?.close() } catch (_: Exception) {}
         controlChannel = null
         videoSender = null
-        try { peerConnection?.close() } catch (_: Exception) {}
+        val oldPc = peerConnection
         peerConnection = null
+        try { oldPc?.close() } catch (_: Exception) {}
     }
 
-    @Synchronized
     fun stopCapture() {
+        rtcExecutor.execute { stopCaptureInternal() }
+    }
+
+    private fun stopCaptureInternal() {
         isCapturing = false
-        closePeerOnly()
+        closePeerOnlyInternal()
         try { capturer?.stopCapture() } catch (_: Exception) {}
         try { capturer?.dispose() } catch (_: Exception) {}
         try { videoTrack?.dispose() } catch (_: Exception) {}
