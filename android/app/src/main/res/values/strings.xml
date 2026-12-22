@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">リンカードロイド</string>
+    <string name="accessibility_desc">リンカードロイドの遠隔タップ・スワイプ・仮想ナビボタン・テキスト入力を有効にします。</string>
+</resources>

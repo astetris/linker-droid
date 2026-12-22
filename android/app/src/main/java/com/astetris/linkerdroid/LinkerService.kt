@@ -1,6 +1,7 @@
 package com.astetris.linkerdroid
 
 import android.Manifest
+import android.app.Activity
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -58,6 +59,10 @@ class LinkerService : Service() {
         const val NOTIF_ID = 1001
         const val PORT = 8080
         const val ACTION_STOP_ALARM = "com.astetris.linkerdroid.STOP_ALARM"
+        const val ACTION_START_SCREEN = "com.astetris.linkerdroid.START_SCREEN"
+        const val ACTION_STOP_SCREEN = "com.astetris.linkerdroid.STOP_SCREEN"
+        const val EXTRA_RESULT_CODE = "result_code"
+        const val EXTRA_RESULT_DATA = "result_data"
 
         @Volatile var isRunning = false
         @Volatile var currentToken: String = ""
@@ -73,9 +78,11 @@ class LinkerService : Service() {
     private var alertListener: ListenerRegistration? = null
     private var alarmPlayer: MediaPlayer? = null
     private var flashJob: Job? = null
+    private var cloudScreenJob: Job? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
+    @Volatile private var cloudWatchUntil = 0L
     private var batLowThreshold = 20
     private var batHighThreshold = 80
     private var lowAlertSent = false
@@ -85,20 +92,12 @@ class LinkerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createChannel()
-        tts = TextToSpeech(this) { status ->
-            if (status == TextToSpeech.SUCCESS) {
-                tts?.language = Locale.JAPANESE
-                ttsReady = true
-            }
-        }
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
+            .createNotificationChannel(NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW))
+        tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) { tts?.language = Locale.JAPANESE; ttsReady = true } }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_ALARM) {
-            stopFindAlarm()
-            return START_STICKY
-        }
         val user = auth.currentUser ?: run { stopSelf(); return START_NOT_STICKY }
 
         val prefs = getSharedPreferences("linkerdroid", MODE_PRIVATE)
@@ -107,16 +106,79 @@ class LinkerService : Service() {
         }
         currentToken = token
 
-        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification("起動中..."), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        when (intent?.action) {
+            ACTION_STOP_ALARM -> { stopFindAlarm(); return START_STICKY }
+            ACTION_STOP_SCREEN -> {
+                ScreenCaptureManager.stop()
+                cloudScreenJob?.cancel()
+                startFgs(false, "画面共有を停止しました")
+                pushNow(user.uid)
+                return START_STICKY
+            }
+            ACTION_START_SCREEN -> {
+                ensureCoreStarted(user.uid, token)
+                val code = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
+                val data: Intent? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+                } else {
+                    @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
+                }
+                if (code == Activity.RESULT_OK && data != null) {
+                    startFgs(true, "🖥️ 画面共有中...")
+                    if (ScreenCaptureManager.start(this, code, data)) {
+                        cloudWatchUntil = System.currentTimeMillis() + 60_000L
+                        startCloudScreenUploader(user.uid)
+                        pushNow(user.uid)
+                        mainHandler.post { Toast.makeText(this, "画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
+                    }
+                }
+                return START_STICKY
+            }
+        }
 
+        startFgs(ScreenCaptureManager.isCapturing, "起動中...")
+        ensureCoreStarted(user.uid, token)
+        return START_STICKY
+    }
+
+    private fun startFgs(includeProjection: Boolean, text: String) {
+        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        } else 0
+        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
+    }
+
+    private fun ensureCoreStarted(uid: String, token: String) {
         if (!isRunning) {
             isRunning = true
             fileServer = LocalFileServer(this, PORT, token).also { it.start() }
-            startAlertSettingsListener(user.uid)
-            startHeartbeat(user.uid, token)
-            startCommandListener(user.uid)
+            startAlertSettingsListener(uid)
+            startHeartbeat(uid, token)
+            startCommandListener(uid)
         }
-        return START_STICKY
+    }
+
+    private fun startCloudScreenUploader(uid: String) {
+        cloudScreenJob?.cancel()
+        val deviceId = DeviceInfoHelper.getDeviceId(this)
+        cloudScreenJob = scope.launch {
+            var lastUploaded = 0L
+            while (isActive && ScreenCaptureManager.isCapturing) {
+                val now = System.currentTimeMillis()
+                if (now <= cloudWatchUntil) {
+                    val jpg = ScreenCaptureManager.latestCloudJpeg
+                    val ts = ScreenCaptureManager.lastFrameTime
+                    if (jpg != null && ts > lastUploaded && jpg.size < 250_000) {
+                        lastUploaded = ts
+                        val b64 = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
+                        db.collection("users").document(uid).collection("devices").document(deviceId)
+                            .collection("meta").document("screen").set(mapOf("imageData" to b64, "ts" to now))
+                    }
+                }
+                delay(1200)
+            }
+        }
     }
 
     private fun startAlertSettingsListener(uid: String) {
@@ -137,15 +199,11 @@ class LinkerService : Service() {
                 try {
                     val data = DeviceInfoHelper.collectStatus(this@LinkerService, PORT, token).toMutableMap()
                     data["lastSeen"] = FieldValue.serverTimestamp()
-                    db.collection("users").document(uid).collection("devices").document(deviceId)
-                        .set(data, SetOptions.merge())
-
-                    val bat = (data["battery"] as? Int) ?: 50
-                    val charging = (data["isCharging"] as? Boolean) ?: false
-                    checkBatteryAlerts(uid, bat, charging)
-
+                    db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
+                    checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
                     val ip = data["localIp"] as? String ?: ""
-                    val text = if (ip.isNotEmpty()) "LAN接続可: http://$ip:$PORT" else "オンライン待機中"
+                    val prefix = if (ScreenCaptureManager.isCapturing) "🖥️共有中 | " else ""
+                    val text = prefix + if (ip.isNotEmpty()) "LAN: http://$ip:$PORT" else "オンライン待機中"
                     (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))
                 } catch (_: Exception) {}
                 delay(20_000)
@@ -156,36 +214,24 @@ class LinkerService : Service() {
     private fun checkBatteryAlerts(uid: String, bat: Int, charging: Boolean) {
         if (!charging && bat <= batLowThreshold && !lowAlertSent) {
             lowAlertSent = true
-            pushSystemAlert(uid, "バッテリー低下 (${bat}%)", "残量が設定値 (${batLowThreshold}%) 以下になりました。")
-        } else if (bat > batLowThreshold + 5) {
-            lowAlertSent = false
-        }
+            pushSystemAlert(uid, "バッテリー低下 (${bat}%)", "残量が ${batLowThreshold}% 以下になりました。")
+        } else if (bat > batLowThreshold + 5) lowAlertSent = false
         if (charging && bat >= batHighThreshold && !highAlertSent) {
             highAlertSent = true
-            pushSystemAlert(uid, "充電到達 (${bat}%)", "バッテリーが設定値 (${batHighThreshold}%) に達しました。")
-        } else if (bat < batHighThreshold - 5) {
-            highAlertSent = false
-        }
+            pushSystemAlert(uid, "充電到達 (${bat}%)", "バッテリーが ${batHighThreshold}% に達しました。")
+        } else if (bat < batHighThreshold - 5) highAlertSent = false
     }
 
     private fun pushSystemAlert(uid: String, title: String, text: String) {
         db.collection("users").document(uid).collection("notifications").add(
-            mapOf(
-                "packageName" to "com.astetris.linkerdroid.battery",
-                "appName" to "⚡ バッテリー監視",
-                "title" to title,
-                "text" to text,
-                "deviceName" to Build.MODEL,
-                "createdAt" to FieldValue.serverTimestamp()
-            )
+            mapOf("packageName" to "com.astetris.linkerdroid.battery", "appName" to "⚡ バッテリー監視", "title" to title, "text" to text, "deviceName" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp())
         )
     }
 
     private fun startCommandListener(uid: String) {
         val deviceId = DeviceInfoHelper.getDeviceId(this)
         cmdListener?.remove()
-        cmdListener = db.collection("users").document(uid)
-            .collection("devices").document(deviceId).collection("commands")
+        cmdListener = db.collection("users").document(uid).collection("devices").document(deviceId).collection("commands")
             .whereEqualTo("status", "pending")
             .addSnapshotListener { snaps, _ ->
                 snaps?.documents?.forEach { doc ->
@@ -200,17 +246,33 @@ class LinkerService : Service() {
 
     private fun executeCommand(uid: String, type: String, payload: Map<String, Any>) {
         when (type) {
+            "screen_keepalive" -> {
+                cloudWatchUntil = System.currentTimeMillis() + 45_000L
+                if (ScreenCaptureManager.isCapturing && cloudScreenJob?.isActive != true) startCloudScreenUploader(uid)
+            }
+            "remote_tap" -> {
+                val x = (payload["x"] as? Number)?.toFloat() ?: return
+                val y = (payload["y"] as? Number)?.toFloat() ?: return
+                LinkerAccessibilityService.instance?.performTap(x, y)
+            }
+            "remote_swipe" -> {
+                val x1 = (payload["x1"] as? Number)?.toFloat() ?: return
+                val y1 = (payload["y1"] as? Number)?.toFloat() ?: return
+                val x2 = (payload["x2"] as? Number)?.toFloat() ?: return
+                val y2 = (payload["y2"] as? Number)?.toFloat() ?: return
+                val dur = (payload["duration"] as? Number)?.toLong() ?: 260L
+                LinkerAccessibilityService.instance?.performSwipe(x1, y1, x2, y2, dur)
+            }
+            "remote_nav" -> LinkerAccessibilityService.instance?.performNav(payload["action"] as? String ?: "")
+            "remote_text" -> LinkerAccessibilityService.instance?.inputText(payload["text"] as? String ?: "")
             "open_url" -> {
                 val url = payload["url"] as? String ?: return
-                mainHandler.post {
-                    try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {}
-                }
+                mainHandler.post { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
             }
             "set_clipboard" -> {
                 val text = payload["text"] as? String ?: return
                 mainHandler.post {
-                    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                        .setPrimaryClip(ClipData.newPlainText("LinkerDroid", text))
+                    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("LinkerDroid", text))
                     Toast.makeText(this, "クリップボードを受信しました", Toast.LENGTH_SHORT).show()
                 }
             }
@@ -238,23 +300,14 @@ class LinkerService : Service() {
             "find_device_start" -> startFindAlarm()
             "find_device_stop" -> stopFindAlarm()
             "refresh_status" -> pushNow(uid)
-            "speak_text" -> {
-                val text = payload["text"] as? String ?: return
-                if (ttsReady) tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "ld_tts")
-            }
+            "speak_text" -> { val t = payload["text"] as? String ?: return; if (ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "ld_tts") }
             "camera_snap" -> {
-                val useFront = payload["facing"] == "front"
-                val flash = payload["flash"] == true
+                val useFront = payload["facing"] == "front"; val flash = payload["flash"] == true
                 scope.launch {
                     val jpg = RemoteCameraHelper.captureJpeg(this@LinkerService, useFront, flash, 640) ?: return@launch
                     val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
                     db.collection("users").document(uid).collection("camera_snaps").add(
-                        mapOf(
-                            "facing" to if (useFront) "front" else "back",
-                            "deviceName" to Build.MODEL,
-                            "imageData" to dataUrl,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
+                        mapOf("facing" to if (useFront) "front" else "back", "deviceName" to Build.MODEL, "imageData" to dataUrl, "createdAt" to FieldValue.serverTimestamp())
                     )
                 }
             }
@@ -273,35 +326,19 @@ class LinkerService : Service() {
         try {
             recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) MediaRecorder(this) else @Suppress("DEPRECATION") MediaRecorder()
             recorder.apply {
-                setAudioSource(MediaRecorder.AudioSource.MIC)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(32000)
-                setAudioSamplingRate(22050)
-                setOutputFile(file.absolutePath)
-                prepare()
-                start()
+                setAudioSource(MediaRecorder.AudioSource.MIC); setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC); setAudioEncodingBitRate(32000); setAudioSamplingRate(22050)
+                setOutputFile(file.absolutePath); prepare(); start()
             }
             delay(seconds * 1000L)
-            recorder.stop()
-            recorder.release()
-            recorder = null
+            recorder.stop(); recorder.release(); recorder = null
             if (file.exists() && file.length() < 480_000) {
                 val b64 = Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
                 db.collection("users").document(uid).collection("timeline").add(
-                    mapOf(
-                        "text" to "🎙️ リモート録音 (${seconds}秒 / ${Build.MODEL})",
-                        "fileName" to "rec_${System.currentTimeMillis()}.m4a",
-                        "fileType" to "audio/mp4",
-                        "fileData" to "data:audio/mp4;base64,$b64",
-                        "sender" to Build.MODEL,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
+                    mapOf("text" to "🎙️ リモート録音 (${seconds}秒 / ${Build.MODEL})", "fileName" to "rec_${System.currentTimeMillis()}.m4a", "fileType" to "audio/mp4", "fileData" to "data:audio/mp4;base64,$b64", "sender" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp())
                 )
             }
-        } catch (_: Exception) {
-            try { recorder?.release() } catch (_: Exception) {}
-        }
+        } catch (_: Exception) { try { recorder?.release() } catch (_: Exception) {} }
     }
 
     private fun syncInstalledApps(uid: String) {
@@ -312,20 +349,11 @@ class LinkerService : Service() {
             .mapNotNull { ai ->
                 try {
                     val pi = pm.getPackageInfo(ai.packageName, 0)
-                    val apkSize = File(ai.sourceDir).length() / (1024.0 * 1024.0)
-                    mapOf(
-                        "name" to pm.getApplicationLabel(ai).toString(),
-                        "pkg" to ai.packageName,
-                        "ver" to (pi.versionName ?: ""),
-                        "sizeMb" to String.format(Locale.US, "%.1f", apkSize)
-                    )
+                    val mb = File(ai.sourceDir).length() / (1024.0 * 1024.0)
+                    mapOf("name" to pm.getApplicationLabel(ai).toString(), "pkg" to ai.packageName, "ver" to (pi.versionName ?: ""), "sizeMb" to String.format(Locale.US, "%.1f", mb))
                 } catch (_: Exception) { null }
-            }
-            .sortedBy { (it["name"] as String).lowercase() }
-            .take(150)
-
-        db.collection("users").document(uid).collection("devices").document(deviceId)
-            .collection("meta").document("apps")
+            }.sortedBy { (it["name"] as String).lowercase() }.take(150)
+        db.collection("users").document(uid).collection("devices").document(deviceId).collection("meta").document("apps")
             .set(mapOf("items" to list, "updatedAt" to FieldValue.serverTimestamp()))
     }
 
@@ -338,9 +366,8 @@ class LinkerService : Service() {
 
     private fun vibrateShort() {
         try {
-            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-            } else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
+            val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+            else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
             v.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
         } catch (_: Exception) {}
     }
@@ -353,17 +380,14 @@ class LinkerService : Service() {
             val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
             alarmPlayer = MediaPlayer().apply {
                 setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM).setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-                setDataSource(this@LinkerService, uri)
-                isLooping = true; prepare(); start()
+                setDataSource(this@LinkerService, uri); isLooping = true; prepare(); start()
             }
         } catch (_: Exception) {}
         flashJob = scope.launch {
             val cm = getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val camId = try { cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } } catch (_: Exception) { null }
             var on = false
-            while (isActive && camId != null) {
-                on = !on; try { cm.setTorchMode(camId, on) } catch (_: Exception) {}; delay(350)
-            }
+            while (isActive && camId != null) { on = !on; try { cm.setTorchMode(camId, on) } catch (_: Exception) {}; delay(350) }
             if (camId != null) try { cm.setTorchMode(camId, false) } catch (_: Exception) {}
         }
     }
@@ -377,27 +401,18 @@ class LinkerService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun createChannel() {
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .createNotificationChannel(NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW))
-    }
-
     private fun buildNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("リンカードロイド 稼働中")
-        .setContentText(text)
-        .setSmallIcon(R.drawable.ic_launcher_ld)
-        .setOngoing(true)
+        .setContentTitle("リンカードロイド 稼働中").setContentText(text).setSmallIcon(R.drawable.ic_launcher_ld).setOngoing(true)
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
         .build()
 
     override fun onDestroy() {
-        isRunning = false; stopFindAlarm(); cmdListener?.remove(); alertListener?.remove(); fileServer?.stop()
-        tts?.stop(); tts?.shutdown()
+        isRunning = false; ScreenCaptureManager.stop(); cloudScreenJob?.cancel(); stopFindAlarm()
+        cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
             db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))
-                .set(mapOf("online" to false), SetOptions.merge())
+                .set(mapOf("online" to false, "screenSharing" to false), SetOptions.merge())
         }
-        scope.cancel()
-        super.onDestroy()
+        scope.cancel(); super.onDestroy()
     }
 }

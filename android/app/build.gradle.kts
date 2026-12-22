@@ -12,8 +12,8 @@ android {
         applicationId = "com.astetris.linkerdroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
     }
 
     val ksFile = file("linkerdroid.keystore")
@@ -30,21 +30,15 @@ android {
 
     buildTypes {
         debug {
-            if (ksFile.exists()) {
-                signingConfig = signingConfigs.getByName("fixedDebug")
-            }
+            if (ksFile.exists()) signingConfig = signingConfigs.getByName("fixedDebug")
         }
-        release {
-            isMinifyEnabled = false
-        }
+        release { isMinifyEnabled = false }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
+    kotlinOptions { jvmTarget = "17" }
 }
 
 dependencies {

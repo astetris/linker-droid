@@ -19,11 +19,7 @@ import java.util.concurrent.Executors
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-class LocalFileServer(
-    private val context: Context,
-    private val port: Int,
-    private val authToken: String
-) {
+class LocalFileServer(private val context: Context, private val port: Int, private val authToken: String) {
     private var serverSocket: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool()
     @Volatile private var running = false
@@ -58,8 +54,7 @@ class LocalFileServer(
                 val reqLine = readAsciiLine(input) ?: return
                 val parts = reqLine.split(" ")
                 if (parts.size < 2) return
-                val method = parts[0]
-                val fullPath = parts[1]
+                val method = parts[0]; val fullPath = parts[1]
 
                 val headers = mutableMapOf<String, String>()
                 while (true) {
@@ -71,84 +66,89 @@ class LocalFileServer(
                 if (method == "OPTIONS") { sendBytes(out, "204 No Content", "text/plain", ByteArray(0)); return }
 
                 val pathOnly = fullPath.substringBefore("?")
-                val queryMap = parseQuery(fullPath.substringAfter("?", ""))
-                val cookieToken = parseCookieToken(headers["cookie"])
-                val provided = queryMap["token"] ?: headers["x-linker-token"] ?: cookieToken
+                val q = parseQuery(fullPath.substringAfter("?", ""))
+                val provided = q["token"] ?: headers["x-linker-token"] ?: parseCookieToken(headers["cookie"])
                 if (provided != authToken) {
-                    sendBytes(out, "401 Unauthorized", "text/plain; charset=utf-8", "トークン無効".toByteArray())
-                    return
+                    sendBytes(out, "401 Unauthorized", "text/plain; charset=utf-8", "トークン無効".toByteArray()); return
                 }
-                val extra = if (queryMap["token"] == authToken) "Set-Cookie: ld_token=$authToken; Path=/; SameSite=Lax\r\n" else ""
+                val extra = if (q["token"] == authToken) "Set-Cookie: ld_token=$authToken; Path=/; SameSite=Lax\r\n" else ""
 
                 when (pathOnly) {
                     "/" -> sendBytes(out, "200 OK", "text/html; charset=utf-8", buildHtmlPage().toByteArray(), extra)
-                    "/api/list" -> handleList(out, queryMap["path"] ?: "")
-                    "/api/download" -> handleFileStream(out, queryMap["path"] ?: "", true)
-                    "/api/preview" -> handleFileStream(out, queryMap["path"] ?: "", false)
-                    "/api/upload" -> handleUpload(input, out, headers, queryMap["path"] ?: "", queryMap["name"] ?: "upload.bin")
-                    "/api/mkdir" -> handleMkdir(out, queryMap["path"] ?: "", queryMap["name"] ?: "")
-                    "/api/delete" -> handleDelete(out, queryMap["path"] ?: "")
+                    "/api/list" -> handleList(out, q["path"] ?: "")
+                    "/api/download" -> handleFileStream(out, q["path"] ?: "", true)
+                    "/api/preview" -> handleFileStream(out, q["path"] ?: "", false)
+                    "/api/upload" -> handleUpload(input, out, headers, q["path"] ?: "", q["name"] ?: "upload.bin")
+                    "/api/mkdir" -> handleMkdir(out, q["path"] ?: "", q["name"] ?: "")
+                    "/api/delete" -> handleDelete(out, q["path"] ?: "")
                     "/api/zip" -> handleZip(input, out, headers)
-                    "/api/camera/snap" -> handleCameraSnap(out, queryMap["facing"] == "front", queryMap["flash"] == "1")
-                    "/api/apk" -> handleApkExtract(out, queryMap["pkg"] ?: "")
+                    "/api/camera/snap" -> handleCameraSnap(out, q["facing"] == "front", q["flash"] == "1")
+                    "/api/apk" -> handleApkExtract(out, q["pkg"] ?: "")
+                    "/api/screen/frame" -> handleScreenFrame(out)
+                    "/api/control" -> handleLanControl(input, out, headers)
                     else -> sendBytes(out, "404 Not Found", "text/plain", "Not Found".toByteArray())
                 }
             } catch (_: Exception) {}
         }
     }
 
+    private fun handleScreenFrame(out: OutputStream) {
+        val jpg = ScreenCaptureManager.latestLanJpeg
+        if (!ScreenCaptureManager.isCapturing || jpg == null) {
+            sendBytes(out, "404 Not Found", "text/plain", "Not active".toByteArray()); return
+        }
+        sendBytes(out, "200 OK", "image/jpeg", jpg, "Cache-Control: no-store\r\n")
+    }
+
+    private fun handleLanControl(input: InputStream, out: OutputStream, headers: Map<String, String>) {
+        val len = headers["content-length"]?.toIntOrNull() ?: 0
+        val body = ByteArray(len); var off = 0
+        while (off < len) { val r = input.read(body, off, len - off); if (r <= 0) break; off += r }
+        val svc = LinkerAccessibilityService.instance
+        if (svc == null) { sendBytes(out, "403 Forbidden", "application/json", """{"ok":false}""".toByteArray()); return }
+        try {
+            val j = JSONObject(String(body, Charsets.UTF_8))
+            when (j.optString("type")) {
+                "tap" -> svc.performTap(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                "swipe" -> svc.performSwipe(j.optDouble("x1", 0.5).toFloat(), j.optDouble("y1", 0.5).toFloat(), j.optDouble("x2", 0.5).toFloat(), j.optDouble("y2", 0.5).toFloat(), j.optLong("duration", 260L))
+                "nav" -> svc.performNav(j.optString("action"))
+                "text" -> svc.inputText(j.optString("text"))
+            }
+            sendBytes(out, "200 OK", "application/json", """{"ok":true}""".toByteArray())
+        } catch (_: Exception) { sendBytes(out, "400 Bad Request", "application/json", """{"ok":false}""".toByteArray()) }
+    }
+
     private fun handleCameraSnap(out: OutputStream, useFront: Boolean, flashOn: Boolean) {
         val jpg = RemoteCameraHelper.captureJpeg(context, useFront, flashOn, 720)
-        if (jpg == null) {
-            sendBytes(out, "500 Internal Server Error", "text/plain", "Camera unavailable".toByteArray())
-            return
-        }
+        if (jpg == null) { sendBytes(out, "500 Internal Server Error", "text/plain", "Camera error".toByteArray()); return }
         sendBytes(out, "200 OK", "image/jpeg", jpg, "Cache-Control: no-store\r\n")
     }
 
     private fun handleApkExtract(out: OutputStream, pkg: String) {
         try {
-            val ai = context.packageManager.getApplicationInfo(pkg, 0)
-            val apkFile = File(ai.sourceDir)
+            val apkFile = File(context.packageManager.getApplicationInfo(pkg, 0).sourceDir)
             if (!apkFile.exists()) { sendBytes(out, "404 Not Found", "text/plain", "Not found".toByteArray()); return }
-            val header = "HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: ${apkFile.length()}\r\nContent-Disposition: attachment; filename=\"${pkg}.apk\"\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
-            out.write(header.toByteArray())
-            FileInputStream(apkFile).use { fis ->
-                val buf = ByteArray(65536)
-                while (true) { val r = fis.read(buf); if (r <= 0) break; out.write(buf, 0, r) }
-            }
+            out.write("HTTP/1.1 200 OK\r\nContent-Type: application/vnd.android.package-archive\r\nContent-Length: ${apkFile.length()}\r\nContent-Disposition: attachment; filename=\"${pkg}.apk\"\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n".toByteArray())
+            FileInputStream(apkFile).use { fis -> val buf = ByteArray(65536); while (true) { val r = fis.read(buf); if (r <= 0) break; out.write(buf, 0, r) } }
             out.flush()
-        } catch (_: Exception) {
-            sendBytes(out, "404 Not Found", "text/plain", "APK extract failed".toByteArray())
-        }
+        } catch (_: Exception) { sendBytes(out, "404 Not Found", "text/plain", "Failed".toByteArray()) }
     }
 
     private fun safeResolve(rel: String): File? {
         val clean = rel.trimStart('/')
         val target = if (clean.isEmpty()) rootDir else File(rootDir, clean)
-        val canonRoot = rootDir.canonicalPath
-        val canonTarget = target.canonicalPath
+        val canonRoot = rootDir.canonicalPath; val canonTarget = target.canonicalPath
         return if (canonTarget == canonRoot || canonTarget.startsWith("$canonRoot/")) target else null
     }
 
     private fun handleList(out: OutputStream, relPath: String) {
         val dir = safeResolve(relPath)
-        if (dir == null || !dir.exists() || !dir.isDirectory) {
-            sendBytes(out, "400 Bad Request", "application/json", """{"error":"全ファイルアクセス権限を許可してください"}""".toByteArray())
-            return
-        }
+        if (dir == null || !dir.exists() || !dir.isDirectory) { sendBytes(out, "400 Bad Request", "application/json", """{"error":"全ファイルアクセス権限を許可してください"}""".toByteArray()); return }
         val arr = JSONArray()
-        val children = dir.listFiles()?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() }) ?: emptyList()
-        for (f in children) {
-            val obj = JSONObject()
-            obj.put("name", f.name)
-            obj.put("path", f.canonicalPath.removePrefix(rootDir.canonicalPath).trimStart('/'))
-            obj.put("isDir", f.isDirectory)
-            obj.put("size", if (f.isDirectory) 0 else f.length())
-            arr.put(obj)
+        for (f in dir.listFiles()?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() }) ?: emptyList()) {
+            arr.put(JSONObject().put("name", f.name).put("path", f.canonicalPath.removePrefix(rootDir.canonicalPath).trimStart('/')).put("isDir", f.isDirectory).put("size", if (f.isDirectory) 0 else f.length()))
         }
-        val res = JSONObject().put("path", relPath.trim('/')).put("items", arr)
-        sendBytes(out, "200 OK", "application/json; charset=utf-8", res.toString().toByteArray())
+        sendBytes(out, "200 OK", "application/json; charset=utf-8", JSONObject().put("path", relPath.trim('/')).put("items", arr).toString().toByteArray())
     }
 
     private fun handleFileStream(out: OutputStream, relPath: String, asAttachment: Boolean) {
@@ -222,13 +222,11 @@ class LocalFileServer(
         return baos.toString("UTF-8")
     }
 
-    private fun parseQuery(q: String): Map<String, String> {
-        if (q.isEmpty()) return emptyMap()
-        return q.split("&").mapNotNull {
+    private fun parseQuery(q: String): Map<String, String> =
+        if (q.isEmpty()) emptyMap() else q.split("&").mapNotNull {
             val i = it.indexOf('=')
             if (i > 0) URLDecoder.decode(it.substring(0, i), "UTF-8") to URLDecoder.decode(it.substring(i + 1), "UTF-8") else null
         }.toMap()
-    }
 
     private fun parseCookieToken(h: String?): String? =
         h?.split(";")?.map { it.trim() }?.firstOrNull { it.startsWith("ld_token=") }?.removePrefix("ld_token=")

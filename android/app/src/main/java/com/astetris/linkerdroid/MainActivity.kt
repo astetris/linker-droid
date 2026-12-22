@@ -1,19 +1,28 @@
 package com.astetris.linkerdroid
 
 import android.Manifest
+import android.app.Activity
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.util.Base64
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,10 +34,13 @@ import com.google.android.gms.auth.api.signin.GoogleSignIn
 import com.google.android.gms.auth.api.signin.GoogleSignInClient
 import com.google.android.gms.auth.api.signin.GoogleSignInOptions
 import com.google.android.gms.common.api.ApiException
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.Query
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -39,129 +51,172 @@ class MainActivity : AppCompatActivity() {
         private const val WEB_CLIENT_ID = "447858658087-3274q74748at83l6bbqja6sf0ihvt2m1.apps.googleusercontent.com"
     }
 
+    data class RemoteDevice(
+        val id: String, val name: String, val battery: Int, val temp: Double,
+        val localIp: String, val serverPort: Int, val serverToken: String,
+        val online: Boolean, val screenSharing: Boolean, val remoteControlReady: Boolean, val appVersion: String
+    )
+
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val db by lazy { FirebaseFirestore.getInstance() }
     private lateinit var googleSignInClient: GoogleSignInClient
 
     private lateinit var loginCard: LinearLayout
     private lateinit var mainCard: LinearLayout
+    private lateinit var panelHost: LinearLayout
+    private lateinit var panelControl: LinearLayout
+    private lateinit var tabHostBtn: Button
+    private lateinit var tabControlBtn: Button
+
     private lateinit var txtAccount: TextView
     private lateinit var txtStatus: TextView
+    private lateinit var txtRemoteReady: TextView
     private lateinit var txtLanInfo: TextView
+
+    private lateinit var spinnerDevices: Spinner
+    private lateinit var txtTargetInfo: TextView
+    private lateinit var imgLastSnap: ImageView
+    private lateinit var txtRecentNotifs: TextView
+
+    private val deviceList = mutableListOf<RemoteDevice>()
+    private var selectedTargetIndex = 0
+    private var devicesListener: ListenerRegistration? = null
+    private var snapsListener: ListenerRegistration? = null
+    private var notifsListener: ListenerRegistration? = null
 
     private val googleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
         try {
-            val account = task.getResult(ApiException::class.java)
-            val idToken = account.idToken
-            if (idToken.isNullOrEmpty()) {
-                toast("Googleトークン取得失敗（FirebaseのSHA-1登録を確認してください）")
-                return@registerForActivityResult
-            }
-            val cred = GoogleAuthProvider.getCredential(idToken, null)
-            auth.signInWithCredential(cred)
+            val idToken = task.getResult(ApiException::class.java).idToken ?: return@registerForActivityResult toast("トークン取得失敗（FirebaseのSHA-1を確認）")
+            auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
                 .addOnSuccessListener { toast("Googleログイン成功！"); refreshUi(); startLinkerService() }
-                .addOnFailureListener { toast("Firebase認証失敗: ${it.message}") }
-        } catch (e: ApiException) {
-            toast("Googleログイン失敗 (code=${e.statusCode})：FirebaseにSHA-1を登録したか確認してください")
-        }
+                .addOnFailureListener { toast("認証失敗: ${it.message}") }
+        } catch (e: ApiException) { toast("Googleログイン失敗 (code=${e.statusCode})") }
+    }
+
+    private val screenShareLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val i = Intent(this, LinkerService::class.java).apply {
+                action = LinkerService.ACTION_START_SCREEN
+                putExtra(LinkerService.EXTRA_RESULT_CODE, result.resultCode)
+                putExtra(LinkerService.EXTRA_RESULT_DATA, result.data)
+            }
+            ContextCompat.startForegroundService(this, i)
+            txtStatus.postDelayed({ refreshUi() }, 700)
+        } else toast("画面共有がキャンセルされました")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
-        val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
-            .requestIdToken(WEB_CLIENT_ID)
-            .requestEmail()
-            .build()
-        googleSignInClient = GoogleSignIn.getClient(this, gso)
+        googleSignInClient = GoogleSignIn.getClient(this, GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestIdToken(WEB_CLIENT_ID).requestEmail().build())
 
-        loginCard = findViewById(R.id.loginCard)
-        mainCard = findViewById(R.id.mainCard)
-        txtAccount = findViewById(R.id.txtAccount)
-        txtStatus = findViewById(R.id.txtStatus)
-        txtLanInfo = findViewById(R.id.txtLanInfo)
+        loginCard = findViewById(R.id.loginCard); mainCard = findViewById(R.id.mainCard)
+        panelHost = findViewById(R.id.panelHost); panelControl = findViewById(R.id.panelControl)
+        tabHostBtn = findViewById(R.id.tabHostBtn); tabControlBtn = findViewById(R.id.tabControlBtn)
+        txtAccount = findViewById(R.id.txtAccount); txtStatus = findViewById(R.id.txtStatus)
+        txtRemoteReady = findViewById(R.id.txtRemoteReady); txtLanInfo = findViewById(R.id.txtLanInfo)
+        spinnerDevices = findViewById(R.id.spinnerDevices); txtTargetInfo = findViewById(R.id.txtTargetInfo)
+        imgLastSnap = findViewById(R.id.imgLastSnap); txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
+
+        tabHostBtn.setOnClickListener { switchTab(false) }
+        tabControlBtn.setOnClickListener { switchTab(true) }
 
         val editEmail = findViewById<EditText>(R.id.editEmail)
         val editPassword = findViewById<EditText>(R.id.editPassword)
-
         findViewById<Button>(R.id.btnGoogleLogin).setOnClickListener {
-            googleSignInClient.signOut().addOnCompleteListener {
-                googleLauncher.launch(googleSignInClient.signInIntent)
-            }
+            googleSignInClient.signOut().addOnCompleteListener { googleLauncher.launch(googleSignInClient.signInIntent) }
         }
-
         findViewById<Button>(R.id.btnLogin).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
-            if (e.isEmpty() || p.length < 6) { toast("メールと6文字以上のパスワードを入力してください"); return@setOnClickListener }
-            auth.signInWithEmailAndPassword(e, p)
-                .addOnSuccessListener { refreshUi(); startLinkerService() }
-                .addOnFailureListener { toast("ログイン失敗: ${it.message}") }
+            if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
+            auth.signInWithEmailAndPassword(e, p).addOnSuccessListener { refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
-
         findViewById<Button>(R.id.btnSignup).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
-            if (e.isEmpty() || p.length < 6) { toast("メールと6文字以上のパスワードを入力してください"); return@setOnClickListener }
-            auth.createUserWithEmailAndPassword(e, p)
-                .addOnSuccessListener { toast("登録しました！"); refreshUi(); startLinkerService() }
-                .addOnFailureListener { toast("登録失敗: ${it.message}") }
+            if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
+            auth.createUserWithEmailAndPassword(e, p).addOnSuccessListener { toast("登録しました！"); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
 
         findViewById<Button>(R.id.btnStartService).setOnClickListener { startLinkerService() }
-        findViewById<Button>(R.id.btnStopService).setOnClickListener {
-            stopService(Intent(this, LinkerService::class.java))
-            txtStatus.text = "常駐サービス：停止中"
+        findViewById<Button>(R.id.btnStopService).setOnClickListener { stopService(Intent(this, LinkerService::class.java)); txtStatus.postDelayed({ refreshUi() }, 300) }
+        findViewById<Button>(R.id.btnStartScreen).setOnClickListener {
+            screenShareLauncher.launch((getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager).createScreenCaptureIntent())
+        }
+        findViewById<Button>(R.id.btnStopScreen).setOnClickListener {
+            startService(Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_STOP_SCREEN }); txtStatus.postDelayed({ refreshUi() }, 300)
         }
         findViewById<Button>(R.id.btnStopAlarm).setOnClickListener {
-            startService(Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_STOP_ALARM })
-            toast("停止しました")
+            startService(Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_STOP_ALARM }); toast("停止しました")
         }
-
+        findViewById<Button>(R.id.btnAccessPerm).setOnClickListener {
+            AlertDialog.Builder(this).setTitle("遠隔操作（ユーザー補助）の有効化")
+                .setMessage("「ダウンロードしたアプリ」→「リンカードロイド遠隔操作」をONにしてください。\n※押せない場合は、アプリ情報画面の右上「⋮」→「制限付き設定を許可」を先にONにします。")
+                .setPositiveButton("設定を開く") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                .setNegativeButton("キャンセル", null).show()
+        }
         findViewById<Button>(R.id.btnPushClipboard).setOnClickListener {
             val user = auth.currentUser ?: return@setOnClickListener
-            val text = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-            if (text.isNullOrBlank()) { toast("クリップボードが空です"); return@setOnClickListener }
-            db.collection("users").document(user.uid).collection("clipboard").add(
-                mapOf("text" to text, "source" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp())
-            ).addOnSuccessListener { toast("送信しました！") }
+            val text = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (text.isNullOrBlank()) return@setOnClickListener toast("クリップボードが空です")
+            db.collection("users").document(user.uid).collection("clipboard").add(mapOf("text" to text, "source" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp()))
+                .addOnSuccessListener { toast("送信しました！") }
         }
-
         findViewById<Button>(R.id.btnCamMicPerm).setOnClickListener {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 300)
         }
-
         findViewById<Button>(R.id.btnNotifAccess).setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("通知アクセス権限の許可")
-                .setMessage("次の画面で「リンカードロイド通知連携」をONにしてください。\n\n※スイッチがグレーで押せない場合は、スマホの設定 → アプリ → リンカードロイド → 右上メニュー「⋮」→「制限付き設定を許可」を先にONにしてください。")
+            AlertDialog.Builder(this).setTitle("通知アクセス権限の許可")
+                .setMessage("「リンカードロイド通知連携」をONにしてください。\n※押せない場合はアプリ情報右上「⋮」→「制限付き設定を許可」を先にONにします。")
                 .setPositiveButton("設定を開く") { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
-                .setNegativeButton("キャンセル", null)
-                .show()
+                .setNegativeButton("キャンセル", null).show()
         }
-
         findViewById<Button>(R.id.btnStoragePerm).setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                if (!Environment.isExternalStorageManager()) {
-                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply { data = Uri.parse("package:$packageName") })
-                } else toast("すでに許可されています！")
-            } else {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 200)
-            }
+                if (!Environment.isExternalStorageManager()) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply { data = Uri.parse("package:$packageName") })
+                else toast("すでに許可済みです！")
+            } else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 200)
         }
-
-        findViewById<Button>(R.id.btnOpenWeb).setOnClickListener {
-            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://astetris.github.io/linker-droid/")))
-        }
+        findViewById<Button>(R.id.btnOpenWeb).setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://astetris.github.io/linker-droid/"))) }
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkAppUpdate() }
         findViewById<Button>(R.id.btnLogout).setOnClickListener {
-            stopService(Intent(this, LinkerService::class.java))
-            auth.signOut()
-            googleSignInClient.signOut()
-            refreshUi()
-            toast("ログアウトしました")
+            stopService(Intent(this, LinkerService::class.java)); clearListeners(); auth.signOut(); googleSignInClient.signOut(); refreshUi(); toast("ログアウトしました")
         }
+
+        spinnerDevices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) { selectedTargetIndex = position; updateSelectedTargetText() }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+
+        findViewById<Button>(R.id.btnOpenRemoteScreen).setOnClickListener {
+            val t = currentTarget() ?: return@setOnClickListener toast("操作する端末がありません")
+            startActivity(Intent(this, RemoteControlActivity::class.java).apply {
+                putExtra("deviceId", t.id); putExtra("deviceName", t.name); putExtra("localIp", t.localIp)
+                putExtra("serverPort", t.serverPort); putExtra("serverToken", t.serverToken)
+            })
+        }
+        findViewById<Button>(R.id.btnOpenTargetFiles).setOnClickListener {
+            val t = currentTarget() ?: return@setOnClickListener toast("端末未選択")
+            if (t.localIp.isBlank()) return@setOnClickListener toast("相手スマホのローカルIPが未取得です")
+            startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("http://${t.localIp}:${t.serverPort}/?token=${t.serverToken}")))
+        }
+
+        findViewById<Button>(R.id.btnCtrlFindStart).setOnClickListener { sendToTarget("find_device_start") }
+        findViewById<Button>(R.id.btnCtrlFindStop).setOnClickListener { sendToTarget("find_device_stop") }
+        findViewById<Button>(R.id.btnCtrlPrev).setOnClickListener { sendToTarget("media_control", mapOf("action" to "prev")) }
+        findViewById<Button>(R.id.btnCtrlPlay).setOnClickListener { sendToTarget("media_control", mapOf("action" to "play_pause")) }
+        findViewById<Button>(R.id.btnCtrlNext).setOnClickListener { sendToTarget("media_control", mapOf("action" to "next")) }
+
+        val editCtrlText = findViewById<EditText>(R.id.editCtrlText)
+        findViewById<Button>(R.id.btnCtrlToast).setOnClickListener { sendToTarget("toast_vibrate", mapOf("text" to editCtrlText.text.toString().trim().ifEmpty { "LinkerDroid!" })); editCtrlText.setText("") }
+        findViewById<Button>(R.id.btnCtrlTts).setOnClickListener { val t = editCtrlText.text.toString().trim(); if (t.isNotEmpty()) { sendToTarget("speak_text", mapOf("text" to t)); editCtrlText.setText("") } }
+        findViewById<Button>(R.id.btnCtrlUrl).setOnClickListener { val u = editCtrlText.text.toString().trim(); if (u.isNotEmpty()) { sendToTarget("open_url", mapOf("url" to u)); editCtrlText.setText("") } }
+        findViewById<Button>(R.id.btnCtrlClip).setOnClickListener { val t = editCtrlText.text.toString().trim(); if (t.isNotEmpty()) { sendToTarget("set_clipboard", mapOf("text" to t)); editCtrlText.setText("") } }
+
+        findViewById<Button>(R.id.btnCtrlCamBack).setOnClickListener { sendToTarget("camera_snap", mapOf("facing" to "back", "flash" to false)); toast("背面カメラ撮影中...") }
+        findViewById<Button>(R.id.btnCtrlCamFront).setOnClickListener { sendToTarget("camera_snap", mapOf("facing" to "front", "flash" to false)); toast("前面カメラ撮影中...") }
+        findViewById<Button>(R.id.btnCtrlRec5).setOnClickListener { sendToTarget("record_audio", mapOf("seconds" to 5)); toast("5秒録音開始！") }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
@@ -171,6 +226,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onResume() { super.onResume(); refreshUi() }
+    override fun onDestroy() { clearListeners(); super.onDestroy() }
+
+    private fun switchTab(showControl: Boolean) {
+        panelHost.visibility = if (showControl) View.GONE else View.VISIBLE
+        panelControl.visibility = if (showControl) View.VISIBLE else View.GONE
+        tabHostBtn.setBackgroundColor(Color.parseColor(if (showControl) "#1E293B" else "#38BDF8"))
+        tabHostBtn.setTextColor(Color.parseColor(if (showControl) "#E2E8F0" else "#06101F"))
+        tabControlBtn.setBackgroundColor(Color.parseColor(if (showControl) "#38BDF8" else "#1E293B"))
+        tabControlBtn.setTextColor(Color.parseColor(if (showControl) "#06101F" else "#E2E8F0"))
+    }
 
     private fun startLinkerService() {
         ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java))
@@ -181,22 +246,86 @@ class MainActivity : AppCompatActivity() {
         val user = auth.currentUser
         loginCard.visibility = if (user == null) View.VISIBLE else View.GONE
         mainCard.visibility = if (user == null) View.GONE else View.VISIBLE
-        user ?: return
+        if (user == null) { clearListeners(); return }
+
         txtAccount.text = "ログイン中：${user.email ?: user.uid}"
-        txtStatus.text = if (LinkerService.isRunning) "常駐サービス：🟢 稼働中" else "常駐サービス：⚪ 停止中"
+        txtStatus.text = "常駐：${if (LinkerService.isRunning) "🟢 稼働中" else "⚪ 停止中"} ／ 画面：${if (ScreenCaptureManager.isCapturing) "🖥️ 共有ON" else "共有OFF"}"
+        txtRemoteReady.text = "ユーザー補助：${if (LinkerAccessibilityService.instance != null) "🟢 遠隔タッチ許可済み" else "⚪ 遠隔タッチ未許可"}"
         val ip = DeviceInfoHelper.getLocalIpAddress(); val tok = LinkerService.currentToken
-        txtLanInfo.text = if (ip.isNotEmpty() && tok.isNotEmpty()) "LAN: http://$ip:${LinkerService.PORT}/?token=$tok" else "LAN: 常駐ON後に表示されます"
+        txtLanInfo.text = if (ip.isNotEmpty() && tok.isNotEmpty()) "LAN: http://$ip:${LinkerService.PORT}/?token=$tok" else "LAN: 常駐ON後に表示"
+        if (devicesListener == null) subscribeControllerData(user.uid)
+    }
+
+    private fun clearListeners() {
+        devicesListener?.remove(); devicesListener = null
+        snapsListener?.remove(); snapsListener = null
+        notifsListener?.remove(); notifsListener = null
+    }
+
+    private fun subscribeControllerData(uid: String) {
+        val myId = DeviceInfoHelper.getDeviceId(this)
+        devicesListener = db.collection("users").document(uid).collection("devices").addSnapshotListener { snaps, _ ->
+            val list = snaps?.documents?.map { d ->
+                val ts = (d.get("lastSeen") as? Timestamp)?.toDate()?.time ?: 0L
+                RemoteDevice(
+                    id = d.id, name = d.getString("name") ?: d.getString("model") ?: d.id,
+                    battery = (d.getLong("battery") ?: 0L).toInt(), temp = d.getDouble("batteryTemp") ?: 0.0,
+                    localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
+                    serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
+                    screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
+                    appVersion = d.getString("appVersion") ?: "1.0"
+                )
+            }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
+
+            deviceList.clear(); deviceList.addAll(list)
+            val labels = list.map { "${if (it.online) "🟢" else "⚪"} ${it.name}${if (it.id == myId) " (この端末)" else ""} [🔋${it.battery}%]" }
+            val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            spinnerDevices.adapter = adapter
+            if (selectedTargetIndex in deviceList.indices) spinnerDevices.setSelection(selectedTargetIndex)
+            updateSelectedTargetText()
+        }
+
+        snapsListener = db.collection("users").document(uid).collection("camera_snaps")
+            .orderBy("createdAt", Query.Direction.DESCENDING).limit(1).addSnapshotListener { snaps, _ ->
+                val b64 = snaps?.documents?.firstOrNull()?.getString("imageData")?.substringAfter("base64,", "") ?: ""
+                if (b64.isNotEmpty()) try {
+                    val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.let { imgLastSnap.visibility = View.VISIBLE; imgLastSnap.setImageBitmap(it) }
+                } catch (_: Exception) {}
+            }
+
+        notifsListener = db.collection("users").document(uid).collection("notifications")
+            .orderBy("createdAt", Query.Direction.DESCENDING).limit(8).addSnapshotListener { snaps, _ ->
+                val lines = snaps?.documents?.map { "・[${it.getString("appName") ?: ""}] ${it.getString("title") ?: ""}\n   ${it.getString("text") ?: ""}" } ?: emptyList()
+                txtRecentNotifs.text = if (lines.isEmpty()) "通知はまだありません" else lines.joinToString("\n\n")
+            }
+    }
+
+    private fun currentTarget(): RemoteDevice? =
+        if (selectedTargetIndex in deviceList.indices) deviceList[selectedTargetIndex] else deviceList.firstOrNull()
+
+    private fun updateSelectedTargetText() {
+        val t = currentTarget() ?: run { txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"; return }
+        txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\n${if (t.screenSharing) "🖥️ 画面共有ON" else "画面共有OFF"} | ${if (t.remoteControlReady) "👆 遠隔タッチOK" else "遠隔タッチ未許可"}\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})"
+    }
+
+    private fun sendToTarget(type: String, payload: Map<String, Any> = emptyMap()) {
+        val user = auth.currentUser ?: return
+        val t = currentTarget() ?: return toast("端末を選択してください")
+        db.collection("users").document(user.uid).collection("devices").document(t.id).collection("commands")
+            .add(mapOf("type" to type, "payload" to payload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
+            .addOnSuccessListener { toast("送信しました！") }
     }
 
     private fun checkAppUpdate() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.1.0" } catch (_: Exception) { "1.1.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.2.0" } catch (_: Exception) { "1.2.0" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
-            else AlertDialog.Builder(this@MainActivity)
-                .setTitle("アップデートあり (${rel.tag})")
-                .setMessage("最新APKをダウンロードしますか？")
+            else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
                 .setNegativeButton("あとで", null).show()
         }
