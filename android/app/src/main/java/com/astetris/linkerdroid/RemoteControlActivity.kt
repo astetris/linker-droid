@@ -12,6 +12,7 @@ import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -45,6 +46,7 @@ class RemoteControlActivity : AppCompatActivity() {
     private val db by lazy { FirebaseFirestore.getInstance() }
     private val statsHandler = Handler(Looper.getMainLooper())
 
+    private lateinit var screenContainer: FrameLayout
     private lateinit var surfaceView: SurfaceViewRenderer
     private lateinit var txtStatus: TextView
     private lateinit var txtHint: TextView
@@ -68,10 +70,9 @@ class RemoteControlActivity : AppCompatActivity() {
     private var sessionListener: ListenerRegistration? = null
     private var hostCandListener: ListenerRegistration? = null
 
-    // 選択された配信設定（デフォルト：固まりにくい 720p / 60fps / スムーズ優先）
-    private var selPriority = "smooth" // "smooth" or "quality"
-    private var selShortSide = 720     // 540, 720, 1080, 1440(原寸)
-    private var selFps = 60            // 30, 60, 120
+    private var selPriority = "smooth"
+    private var selShortSide = 720
+    private var selFps = 60
 
     private var videoW = 0
     private var videoH = 0
@@ -106,6 +107,7 @@ class RemoteControlActivity : AppCompatActivity() {
                                     txtHint.visibility = View.GONE
                                     val tag = if (selPriority == "quality") "💎" else "⚡"
                                     txtStatus.text = String.format(Locale.US, "%s %dx%d | %dfps | %.1fMbps", tag, w, h, fps, mbps)
+                                    updateSurfaceLayout()
                                 }
                             }
                             break
@@ -127,6 +129,7 @@ class RemoteControlActivity : AppCompatActivity() {
         targetId = intent.getStringExtra("deviceId") ?: ""
         val targetName = intent.getStringExtra("deviceName") ?: "Android"
 
+        screenContainer = findViewById(R.id.screenContainer)
         surfaceView = findViewById(R.id.surfaceRemoteScreen)
         txtStatus = findViewById(R.id.txtRcStatus)
         txtHint = findViewById(R.id.txtRcHint)
@@ -144,7 +147,6 @@ class RemoteControlActivity : AppCompatActivity() {
         btnFps60 = findViewById(R.id.btnFps60)
         btnFps120 = findViewById(R.id.btnFps120)
 
-        // 前回の選択設定を復元
         val prefs = getSharedPreferences("linkerdroid_rtc", MODE_PRIVATE)
         selPriority = prefs.getString("priority", "smooth") ?: "smooth"
         selShortSide = prefs.getInt("shortSide", 720)
@@ -156,23 +158,28 @@ class RemoteControlActivity : AppCompatActivity() {
                 runOnUiThread {
                     txtHint.visibility = View.GONE
                     txtStatus.text = "🟢 映像受信開始..."
+                    updateSurfaceLayout()
                 }
             }
             override fun onFrameResolutionChanged(w: Int, h: Int, rotation: Int) {
                 if (rotation == 90 || rotation == 270) { videoW = h; videoH = w }
                 else { videoW = w; videoH = h }
+                runOnUiThread { updateSurfaceLayout() }
             }
         })
         surfaceView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
-        surfaceView.setEnableHardwareScaler(true)
+        surfaceView.setEnableHardwareScaler(false)
 
-        // 定番プリセット
+        // 親枠のサイズ変化（キーボード開閉・画面回転）でも常に映像比率へ自動フィット
+        screenContainer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateSurfaceLayout()
+        }
+
         findViewById<Button>(R.id.btnPreSmooth).setOnClickListener { applySelection("smooth", 720, 60) }
         findViewById<Button>(R.id.btnPreSharp).setOnClickListener { applySelection("quality", 1080, 30) }
         findViewById<Button>(R.id.btnPreMax).setOnClickListener { applySelection("smooth", 1440, 120) }
         findViewById<Button>(R.id.btnPreEco).setOnClickListener { applySelection("smooth", 540, 30) }
 
-        // 個別選択
         btnModeSmooth.setOnClickListener { selPriority = "smooth"; refreshSetupUi() }
         btnModeQuality.setOnClickListener { selPriority = "quality"; refreshSetupUi() }
         btnRes540.setOnClickListener { selShortSide = 540; refreshSetupUi() }
@@ -183,7 +190,6 @@ class RemoteControlActivity : AppCompatActivity() {
         btnFps60.setOnClickListener { selFps = 60; refreshSetupUi() }
         btnFps120.setOnClickListener { selFps = 120; refreshSetupUi() }
 
-        // 接続開始ボタン
         findViewById<Button>(R.id.btnStartConnect).setOnClickListener {
             prefs.edit()
                 .putString("priority", selPriority)
@@ -196,7 +202,6 @@ class RemoteControlActivity : AppCompatActivity() {
 
         findViewById<Button>(R.id.btnRcClose).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnRcOpenSetup).setOnClickListener {
-            // 安全に一度切断してから設定画面を開く（途中変更によるフリーズ防止）
             closeSession()
             txtHint.visibility = View.GONE
             txtStatus.text = "接続設定を選んで開始"
@@ -227,30 +232,35 @@ class RemoteControlActivity : AppCompatActivity() {
             }
         }
 
+        // surfaceView自体が映像と完全一致サイズになるため、そのまま比率変換すればズレゼロ
         surfaceView.setOnTouchListener { _, event ->
-            val ratio = mapTouchToVideoRatio(event.x, event.y) ?: return@setOnTouchListener true
+            val vw = surfaceView.width.toFloat()
+            val vh = surfaceView.height.toFloat()
+            if (vw <= 1f || vh <= 1f) return@setOnTouchListener true
+            val rx = (event.x / vw).coerceIn(0f, 1f)
+            val ry = (event.y / vh).coerceIn(0f, 1f)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.x; downY = event.y
-                    downRx = ratio.first; downRy = ratio.second
+                    downRx = rx; downRy = ry
                     downTime = System.currentTimeMillis()
                 }
                 MotionEvent.ACTION_UP -> {
                     val dist = hypot((event.x - downX).toDouble(), (event.y - downY).toDouble())
                     if (dist < 22.0) {
                         sendControl(
-                            JSONObject().put("type", "tap").put("x", ratio.first.toDouble()).put("y", ratio.second.toDouble()),
-                            "remote_tap", mapOf("x" to ratio.first, "y" to ratio.second)
+                            JSONObject().put("type", "tap").put("x", rx.toDouble()).put("y", ry.toDouble()),
+                            "remote_tap", mapOf("x" to rx, "y" to ry)
                         )
                     } else {
                         val dur = (System.currentTimeMillis() - downTime).coerceIn(80L, 900L)
                         sendControl(
                             JSONObject().put("type", "swipe")
                                 .put("x1", downRx.toDouble()).put("y1", downRy.toDouble())
-                                .put("x2", ratio.first.toDouble()).put("y2", ratio.second.toDouble())
+                                .put("x2", rx.toDouble()).put("y2", ry.toDouble())
                                 .put("duration", dur),
                             "remote_swipe",
-                            mapOf("x1" to downRx, "y1" to downRy, "x2" to ratio.first, "y2" to ratio.second, "duration" to dur)
+                            mapOf("x1" to downRx, "y1" to downRy, "x2" to rx, "y2" to ry, "duration" to dur)
                         )
                     }
                 }
@@ -258,9 +268,34 @@ class RemoteControlActivity : AppCompatActivity() {
             true
         }
 
-        // 起動直後は勝手に接続せず、設定画面を表示
         setupOverlay.visibility = View.VISIBLE
         refreshSetupUi()
+    }
+
+    private fun updateSurfaceLayout() {
+        val cw = screenContainer.width
+        val ch = screenContainer.height
+        if (cw <= 0 || ch <= 0 || videoW <= 0 || videoH <= 0) return
+
+        val containerAspect = cw.toFloat() / ch.toFloat()
+        val videoAspect = videoW.toFloat() / videoH.toFloat()
+
+        val targetW: Int
+        val targetH: Int
+        if (videoAspect > containerAspect) {
+            targetW = cw
+            targetH = (cw / videoAspect).toInt().coerceAtLeast(1)
+        } else {
+            targetH = ch
+            targetW = (ch * videoAspect).toInt().coerceAtLeast(1)
+        }
+
+        val lp = surfaceView.layoutParams
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW
+            lp.height = targetH
+            surfaceView.layoutParams = lp
+        }
     }
 
     private fun applySelection(priority: String, shortSide: Int, fps: Int) {
@@ -306,17 +341,6 @@ class RemoteControlActivity : AppCompatActivity() {
             lp.preferredRefreshRate = best.refreshRate
             window.attributes = lp
         } catch (_: Exception) {}
-    }
-
-    private fun mapTouchToVideoRatio(vx: Float, vy: Float): Pair<Float, Float>? {
-        val vw = surfaceView.width.toFloat(); val vh = surfaceView.height.toFloat()
-        if (vw <= 1f || vh <= 1f) return null
-        if (videoW <= 0 || videoH <= 0) return (vx / vw).coerceIn(0f, 1f) to (vy / vh).coerceIn(0f, 1f)
-        val viewAspect = vw / vh; val videoAspect = videoW.toFloat() / videoH.toFloat()
-        val drawW: Float; val drawH: Float; val left: Float; val top: Float
-        if (videoAspect > viewAspect) { drawW = vw; drawH = vw / videoAspect; left = 0f; top = (vh - drawH) / 2f }
-        else { drawH = vh; drawW = vh * videoAspect; top = 0f; left = (vw - drawW) / 2f }
-        return ((vx - left) / drawW).coerceIn(0f, 1f) to ((vy - top) / drawH).coerceIn(0f, 1f)
     }
 
     private fun startWebRtcSession() {

@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.3.3.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.3.4.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.3.3.apk
+          path: LinkerDroid-v1.3.4.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.3.3
-          name: LinkerDroid v1.3.3 (ホスト側フリーズ完全修正版)
-          body: リンカードロイド v1.3.3（WebRTC H.264 60fps P2P動画ストリーミング・DataChannel超低遅延タッチ・画質切替・遠隔画面点灯＆ロック対応）
-          files: LinkerDroid-v1.3.3.apk
+          tag_name: v1.3.4
+          name: LinkerDroid v1.3.4 (画面フィット＆精密タッチ修正)
+          body: リンカードロイド v1.3.4（画面上下の見切れ解消・映像比率に自動フィット・タップ＆スワイプ座標の完全一致化）
+          files: LinkerDroid-v1.3.4.apk
