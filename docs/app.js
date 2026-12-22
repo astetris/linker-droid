@@ -24,7 +24,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.3.1").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -49,12 +49,16 @@ let currentUser = null, devices = [];
 let selectedDeviceId = localStorage.getItem("ld_selected_device") || null;
 let unsubs = [], deviceUnsubs = [], allNotifs = [], allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
-let camLiveTimer = null, screenLanTimer = null, cloudScreenUnsub = null, lastNotifId = null;
+let camLiveTimer = null, lastNotifId = null;
+
+// WebRTC 状態
+let webRtcPc = null, webRtcDc = null, webRtcUnsubs = [], statsTimer = null;
+let prevBytes = 0, prevStatsTs = 0;
 
 function clearAllUnsubs() {
   unsubs.forEach((f) => f && f()); unsubs = [];
   deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
-  stopCamLive(); stopScreenMirror();
+  stopCamLive(); stopWebRtcViewer();
 }
 
 document.querySelectorAll(".tab-btn").forEach((btn) => {
@@ -64,10 +68,11 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.add("active");
     $("tab-" + btn.dataset.tab).classList.remove("hidden");
     if (btn.dataset.tab !== "camera") stopCamLive();
-    if (btn.dataset.tab !== "remote") stopScreenMirror();
+    if (btn.dataset.tab !== "remote") stopWebRtcViewer();
   };
 });
 
+// Auth
 $("googleLoginBtn").onclick = async () => {
   $("authError").textContent = "";
   try { await signInWithPopup(auth, googleProvider); } catch (e) { $("authError").textContent = "Googleログイン失敗: " + e.message; }
@@ -184,7 +189,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.2.0";
+    $("adminVersionInput").value = d.latestVersion || "1.3.1";
   }, () => {}));
 }
 
@@ -219,7 +224,9 @@ function renderDashboard() {
   $("stRam").textContent = `${(ramUsed/1024).toFixed(1)} GB / ${(ramTotal/1024).toFixed(1)} GB`;
   $("barRam").style.width = `${Math.min(100, Math.round((ramUsed/ramTotal)*100))}%`;
   $("stNet").textContent = `${d.wifiSsid || "Wi-Fi"} (${d.localIp || "--"}:${d.serverPort || 8080})`;
-  $("stRemoteCaps").textContent = `共有:${d.screenSharing ? "🟢ON" : "⚪OFF"} / 遠隔タッチ:${d.accessibilityEnabled ? "🟢ON" : "⚪OFF"}`;
+
+  const remoteOk = d.remoteControlReady ?? d.accessibilityEnabled ?? false;
+  $("stRemoteCaps").textContent = `共有:${d.screenSharing ? "🟢ON" : "⚪OFF"} / 遠隔タッチ:${remoteOk ? "🟢ON" : "⚪OFF"}`;
 
   if (d.volMediaMax) $("volMediaRange").max = d.volMediaMax;
   if (d.volMedia !== undefined) { $("volMediaRange").value = d.volMedia; $("volMediaVal").textContent = d.volMedia; }
@@ -232,105 +239,178 @@ function renderDashboard() {
   $("copyLanBtn").onclick = () => { if (lanUrl) { navigator.clipboard.writeText(lanUrl); showToast("コピーしました"); } };
 }
 
-// ===== 画面ミラーリング＆遠隔タッチ =====
-function stopScreenMirror() {
-  if (screenLanTimer) { clearInterval(screenLanTimer); screenLanTimer = null; }
-  if (cloudScreenUnsub) { cloudScreenUnsub(); cloudScreenUnsub = null; }
-  if (currentUser && getSelectedDevice() && $("screenModeSelect").value === "cloud") {
-    sendCommand("cloud_screen_stop", {}, true);
-  }
+// ===== WebRTC v1.3.1 画面共有＆DataChannel操作 =====
+function stopWebRtcViewer() {
+  if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+  webRtcUnsubs.forEach((fn) => fn && fn()); webRtcUnsubs = [];
+  if (webRtcDc) { try { webRtcDc.close(); } catch {} webRtcDc = null; }
+  if (webRtcPc) { try { webRtcPc.close(); } catch {} webRtcPc = null; }
+  const v = $("remoteVideo");
+  if (v) { v.srcObject = null; v.classList.add("hidden"); }
+  $("videoPlaceholder").classList.remove("hidden");
+  $("rtcHud").textContent = "⚪ 未接続";
 }
 
-$("screenStartBtn").onclick = () => {
-  stopScreenMirror();
-  const d = getSelectedDevice();
-  if (!d) return showToast("端末を選択してください");
-  const mode = $("screenModeSelect").value;
-  const img = $("remoteScreenImg");
-  img.classList.remove("hidden");
-  $("screenPlaceholder").classList.add("hidden");
+function sendWebRtcControl(dcObj, fsType, fsPayload) {
+  if (webRtcDc && webRtcDc.readyState === "open") {
+    webRtcDc.send(JSON.stringify(dcObj));
+    return;
+  }
+  if (fsType) sendCommand(fsType, fsPayload, true);
+}
 
-  if (mode === "lan") {
-    if (!d.localIp) return showToast("ローカルIPが未取得です。外出先ならクラウド経由を選んでください");
-    $("screenStatusMsg").textContent = "🚀 LAN高速ミラーリング中...（画面クリックでタップ、ドラッグでスワイプ）";
-    const loadFrame = () => {
-      img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/screen?token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`;
-    };
-    loadFrame();
-    screenLanTimer = setInterval(loadFrame, 350);
-  } else {
-    $("screenStatusMsg").textContent = "☁️ クラウド経由ミラーリング開始中（約1.5秒更新・3分で自動停止）...";
-    sendCommand("cloud_screen_start");
-    cloudScreenUnsub = onSnapshot(doc(db, "users", currentUser.uid, "devices", d.id, "meta", "screen"), (snap) => {
-      if (snap.exists() && snap.data().imageData) {
-        img.src = snap.data().imageData;
-        $("screenStatusMsg").textContent = "☁️ クラウド経由ミラーリング受信中（クリックでタップ／ドラッグでスワイプ）";
+async function startWebRtcViewer() {
+  stopWebRtcViewer();
+  const d = getSelectedDevice();
+  if (!d || !currentUser) return showToast("端末を選択してください");
+
+  $("rtcHud").textContent = "🔄 WebRTC P2P接続中...";
+  $("videoPlaceholder").textContent = "WebRTC 映像ストリームを確立しています...";
+
+  const sessionId = "w_" + Date.now();
+  const sessionRef = doc(db, "users", currentUser.uid, "devices", d.id, "webrtc", sessionId);
+
+  const pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun2.l.google.com:19302" }
+    ]
+  });
+  webRtcPc = pc;
+  pc.addTransceiver("video", { direction: "recvonly" });
+  webRtcDc = pc.createDataChannel("control", { ordered: true });
+
+  pc.ontrack = (ev) => {
+    const v = $("remoteVideo");
+    const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+    v.srcObject = stream;
+    v.classList.remove("hidden");
+    $("videoPlaceholder").classList.add("hidden");
+    v.play().catch(() => {});
+    $("rtcHud").textContent = "🟢 映像受信開始...";
+  };
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      addDoc(collection(sessionRef, "viewerCandidates"), {
+        sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex, candidate: ev.candidate.candidate
+      });
+    }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+      prevBytes = 0; prevStatsTs = 0;
+      if (statsTimer) clearInterval(statsTimer);
+      statsTimer = setInterval(async () => {
+        if (!webRtcPc) return;
+        const stats = await webRtcPc.getStats();
+        stats.forEach((st) => {
+          if (st.type === "inbound-rtp" && (st.kind === "video" || st.mediaType === "video")) {
+            const now = Date.now();
+            let mbps = 0;
+            if (prevStatsTs > 0 && now > prevStatsTs && st.bytesReceived >= prevBytes) {
+              mbps = ((st.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
+            }
+            prevBytes = st.bytesReceived || 0;
+            prevStatsTs = now;
+            const w = st.frameWidth || $("remoteVideo").videoWidth || 0;
+            const h = st.frameHeight || $("remoteVideo").videoHeight || 0;
+            const fps = Math.round(st.framesPerSecond || 0);
+            if (w > 0) $("rtcHud").textContent = `🟢 ${w}x${h} | ${fps}fps | ${mbps.toFixed(1)}Mbps`;
+          }
+        });
+      }, 1000);
+    } else if (pc.iceConnectionState === "failed") {
+      $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
+  await sendCommand("webrtc_join", { sessionId, preset: $("webRtcQuality").value }, true);
+
+  let applied = false;
+  webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
+    if (!snap.exists()) return;
+    const data = snap.data();
+    if (data.status === "screen_share_off") {
+      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
+      $("videoPlaceholder").textContent = "操作されるスマホ側で「🖥️ 画面共有ON」にしてからもう一度接続してください";
+      return;
+    }
+    if (!applied && data.answer?.sdp) {
+      applied = true;
+      await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+    }
+  }));
+
+  webRtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
+    snap.docChanges().forEach((chg) => {
+      if (chg.type === "added") {
+        const c = chg.doc.data();
+        pc.addIceCandidate(new RTCIceCandidate({ sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex, candidate: c.candidate })).catch(() => {});
       }
     });
-  }
-};
-$("screenStopBtn").onclick = () => {
-  stopScreenMirror();
-  $("screenStatusMsg").textContent = "⏹ 画面共有を停止しました";
-};
-
-async function sendRemoteInput(params, cmdType, cmdPayload) {
-  const d = getSelectedDevice();
-  if (!d) return;
-  if ($("screenModeSelect").value === "lan" && d.localIp) {
-    try {
-      const q = new URLSearchParams({ ...params, token: d.serverToken || "" }).toString();
-      await fetch(`http://${d.localIp}:${d.serverPort || 8080}/api/input?${q}`, { method: "POST", mode: "no-cors" });
-      return;
-    } catch {}
-  }
-  await sendCommand(cmdType, cmdPayload, true);
+  }));
 }
 
-let pointerDownPos = null;
-const screenImg = $("remoteScreenImg");
-screenImg.addEventListener("pointerdown", (e) => {
-  const rect = screenImg.getBoundingClientRect();
-  pointerDownPos = {
-    x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
-    y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
-    px: e.clientX, py: e.clientY
-  };
-});
-screenImg.addEventListener("pointerup", (e) => {
-  if (!pointerDownPos) return;
-  const rect = screenImg.getBoundingClientRect();
-  const upX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-  const upY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-  const dist = Math.hypot(e.clientX - pointerDownPos.px, e.clientY - pointerDownPos.py);
-  if (dist < 14) {
-    sendRemoteInput({ type: "tap", x: upX.toFixed(4), y: upY.toFixed(4) }, "remote_tap", { x: upX, y: upY });
-  } else {
-    sendRemoteInput(
-      { type: "swipe", x1: pointerDownPos.x.toFixed(4), y1: pointerDownPos.y.toFixed(4), x2: upX.toFixed(4), y2: upY.toFixed(4) },
-      "remote_swipe",
-      { x1: pointerDownPos.x, y1: pointerDownPos.y, x2: upX, y2: upY }
-    );
-  }
-  pointerDownPos = null;
-});
-
+$("webRtcStartBtn").onclick = startWebRtcViewer;
+$("webRtcStopBtn").onclick = stopWebRtcViewer;
+$("webRtcQuality").onchange = (e) => {
+  sendWebRtcControl({ type: "quality", preset: e.target.value }, null, {});
+  showToast("画質プリセットを変更しました");
+};
+$("webNavWake").onclick = () => {
+  sendWebRtcControl({ type: "wake" }, "wake_screen", {});
+  showToast("画面点灯コマンドを送信しました");
+};
 document.querySelectorAll(".nav-btn").forEach((b) => {
   b.onclick = () => {
     const action = b.dataset.key;
-    sendRemoteInput({ type: "key", action }, "remote_key", { action });
+    sendWebRtcControl({ type: "nav", action }, "remote_nav", { action });
     showToast(`操作送信: ${b.textContent}`);
   };
 });
 $("remoteTextBtn").onclick = () => {
   const text = $("remoteTextInput").value;
   if (!text) return;
-  sendRemoteInput({ type: "text", text }, "remote_text", { text });
+  sendWebRtcControl({ type: "text", text }, "remote_text", { text });
   $("remoteTextInput").value = "";
   showToast("文字を送信しました");
 };
 
-// ===== 通知・アプリ・その他 =====
+const rv = $("remoteVideo");
+let vd = null;
+function getVidRatio(ev) {
+  const r = rv.getBoundingClientRect();
+  const vw = rv.videoWidth || r.width, vh = rv.videoHeight || r.height;
+  const va = vw / vh, ba = r.width / r.height;
+  let dw, dh, lx, ty;
+  if (va > ba) { dw = r.width; dh = r.width / va; lx = 0; ty = (r.height - dh) / 2; }
+  else { dh = r.height; dw = r.height * va; ty = 0; lx = (r.width - dw) / 2; }
+  return {
+    x: Math.max(0, Math.min(1, (ev.clientX - r.left - lx) / dw)),
+    y: Math.max(0, Math.min(1, (ev.clientY - r.top - ty) / dh)),
+    cx: ev.clientX, cy: ev.clientY, t: Date.now()
+  };
+}
+rv.addEventListener("pointerdown", (e) => { vd = getVidRatio(e); });
+rv.addEventListener("pointerup", (e) => {
+  if (!vd) return;
+  const vu = getVidRatio(e);
+  if (Math.hypot(vu.cx - vd.cx, vu.cy - vd.cy) < 14) {
+    sendWebRtcControl({ type: "tap", x: vu.x, y: vu.y }, "remote_tap", { x: vu.x, y: vu.y });
+  } else {
+    const dur = Math.min(900, Math.max(80, vu.t - vd.t));
+    sendWebRtcControl({ type: "swipe", x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur }, "remote_swipe", { x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur });
+  }
+  vd = null;
+});
+
+// ===== 通知・アプリ・カメラ・その他 =====
 function renderNotifs() {
   const kw = $("notifSearchInput").value.trim().toLowerCase();
   const bar = $("mutedAppsBar"); bar.innerHTML = "";
@@ -441,100 +521,6 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.2.0", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.3.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
-};
-
-
-// ===== v1.2 画面共有・遠隔タッチ =====
-let scrLanTimer = null;
-let scrCloudUnsub = null;
-let scrKeepTimer = null;
-let scrMode = "lan";
-
-function stopScreenViewer() {
-  if (scrLanTimer) { clearInterval(scrLanTimer); scrLanTimer = null; }
-  if (scrKeepTimer) { clearInterval(scrKeepTimer); scrKeepTimer = null; }
-  if (scrCloudUnsub) { scrCloudUnsub(); scrCloudUnsub = null; }
-  $("scrStatus").textContent = "停止中";
-}
-
-function sendScreenControl(lanObj, fsType, fsPayload) {
-  const d = getSelectedDevice();
-  if (!d) return;
-  if (scrMode === "lan" && d.localIp) {
-    fetch(`http://${d.localIp}:${d.serverPort || 8080}/api/control?token=${encodeURIComponent(d.serverToken || "")}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(lanObj)
-    }).catch(() => sendCommand(fsType, fsPayload));
-  } else {
-    sendCommand(fsType, fsPayload);
-  }
-}
-
-$("scrStartLanBtn").onclick = () => {
-  stopScreenViewer();
-  const d = getSelectedDevice();
-  if (!d?.localIp) return showToast("ローカルIPがありません。クラウド視聴を使ってください");
-  scrMode = "lan";
-  $("scrStatus").textContent = `🚀 LAN高速配信中 (${d.localIp}) - クリックでタップ、ドラッグでスワイプ`;
-  const img = $("remoteScreenImg");
-  img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/screen/mjpeg?token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`;
-};
-
-$("scrStartCloudBtn").onclick = () => {
-  stopScreenViewer();
-  const d = getSelectedDevice();
-  if (!d || !currentUser) return showToast("端末を選択してください");
-  scrMode = "cloud";
-  $("scrStatus").textContent = "☁️ クラウド中継視聴中 - クリックでタップ、ドラッグでスワイプ";
-  sendCommand("screen_keepalive");
-  scrKeepTimer = setInterval(() => sendCommand("screen_keepalive"), 18000);
-  scrCloudUnsub = onSnapshot(doc(db, "users", currentUser.uid, "devices", d.id, "meta", "screen"), (snap) => {
-    if (snap.exists() && snap.data().imageData) {
-      $("remoteScreenImg").src = snap.data().imageData;
-    }
-  });
-};
-
-$("scrStopBtn").onclick = stopScreenViewer;
-
-let pDown = null;
-const rImg = $("remoteScreenImg");
-function imgRatio(ev) {
-  const rect = rImg.getBoundingClientRect();
-  return {
-    x: Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)),
-    y: Math.max(0, Math.min(1, (ev.clientY - rect.top) / rect.height)),
-    cx: ev.clientX, cy: ev.clientY, t: Date.now()
-  };
-}
-rImg.addEventListener("pointerdown", (e) => { pDown = imgRatio(e); });
-rImg.addEventListener("pointerup", (e) => {
-  if (!pDown) return;
-  const pUp = imgRatio(e);
-  const dist = Math.hypot(pUp.cx - pDown.cx, pUp.cy - pDown.cy);
-  if (dist < 14) {
-    sendScreenControl({ type: "tap", x: pUp.x, y: pUp.y }, "remote_tap", { x: pUp.x, y: pUp.y });
-  } else {
-    const dur = Math.min(900, Math.max(100, pUp.t - pDown.t));
-    sendScreenControl(
-      { type: "swipe", x1: pDown.x, y1: pDown.y, x2: pUp.x, y2: pUp.y, duration: dur },
-      "remote_swipe",
-      { x1: pDown.x, y1: pDown.y, x2: pUp.x, y2: pUp.y, duration: dur }
-    );
-  }
-  pDown = null;
-});
-
-$("webNavBack").onclick = () => sendScreenControl({ type: "nav", action: "back" }, "remote_nav", { action: "back" });
-$("webNavHome").onclick = () => sendScreenControl({ type: "nav", action: "home" }, "remote_nav", { action: "home" });
-$("webNavRecents").onclick = () => sendScreenControl({ type: "nav", action: "recents" }, "remote_nav", { action: "recents" });
-$("webNavNotif").onclick = () => sendScreenControl({ type: "nav", action: "notifications" }, "remote_nav", { action: "notifications" });
-$("webRemoteTextBtn").onclick = () => {
-  const text = $("webRemoteTextInput").value;
-  if (!text) return;
-  sendScreenControl({ type: "text", text }, "remote_text", { text });
-  $("webRemoteTextInput").value = "";
 };

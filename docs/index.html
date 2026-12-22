@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.2 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.3.1 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -84,11 +84,15 @@
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; background: var(--bg-card); border: 1px solid var(--border); }
     .screen-stage {
       background: #020617; border: 2px solid var(--border); border-radius: 16px;
-      display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; overflow: hidden;
+      display: flex; justify-content: center; align-items: center; min-height: 340px; padding: 8px; overflow: hidden; position: relative;
     }
-    #remoteScreenImg {
-      max-width: 100%; max-height: 68vh; border-radius: 10px; cursor: crosshair;
-      touch-action: none; user-select: none; -webkit-user-drag: none;
+    #remoteVideo {
+      max-width: 100%; max-height: 70vh; border-radius: 10px; cursor: crosshair;
+      touch-action: none; user-select: none; background: #000;
+    }
+    .hud-pill {
+      display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
+      background: var(--bg-soft); border: 1px solid var(--border); color: var(--accent);
     }
     #toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -101,13 +105,14 @@
 <body>
 <div id="toast"></div>
 
+<!-- ログイン画面 -->
 <div id="authView" class="auth-wrap">
   <div class="auth-card">
     <div class="brand-row">
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.2</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.3.1</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -124,12 +129,13 @@
   </div>
 </div>
 
+<!-- メイン画面 -->
 <div id="appView" class="hidden">
   <header>
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.2</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.3.1</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -151,7 +157,6 @@
 
     <div class="tabs">
       <button class="tab-btn active" data-tab="dashboard">📊 ダッシュボード</button>
-      <button class="tab-btn" data-tab="screen">🖥️ 画面・遠隔操作</button>
       <button class="tab-btn" data-tab="remote">🖥️ 画面共有・遠隔操作</button>
       <button class="tab-btn" data-tab="notify">🔔 通知</button>
       <button class="tab-btn" data-tab="camera">📷 カメラ・音声</button>
@@ -167,7 +172,7 @@
     <section id="tab-dashboard" class="tab-panel">
       <div id="noDeviceNotice" class="card hidden">
         <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.2」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+        <p class="muted">Android版「リンカードロイド v1.3.1」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
           <button class="primary mt">📦 最新APKをダウンロード</button>
         </a>
@@ -220,35 +225,43 @@
       </div>
     </section>
 
-    <!-- 2. 画面共有＆遠隔操作 -->
+    <!-- 2. WebRTC 画面共有＆遠隔操作 -->
     <section id="tab-remote" class="tab-panel hidden">
       <div class="card">
-        <h3>🖥️ 画面ミラーリング＆遠隔操作</h3>
-        <div class="row">
-          <select id="screenModeSelect" style="width:auto">
-            <option value="lan">🚀 LAN高速モード（同Wi-Fi）</option>
-            <option value="cloud">☁️ クラウド経由（外出先OK）</option>
-          </select>
-          <button id="screenStartBtn" class="primary">▶ 画面表示を開始</button>
-          <button id="screenStopBtn">⏹ 停止</button>
+        <div class="row" style="justify-content:space-between;margin-bottom:10px">
+          <h3 style="margin:0">🖥️ WebRTC 画面共有＆超低遅延遠隔操作</h3>
+          <span id="rtcHud" class="hud-pill">⚪ 未接続</span>
         </div>
-        <p id="screenStatusMsg" class="muted mt">※操作される側のスマホで「🖥️ 画面共有を開始」と「👆 遠隔操作（ユーザー補助）」をONにすると、下の画面をクリック・ドラッグして操作できます。</p>
+
+        <div class="row">
+          <select id="webRtcQuality" style="width:auto">
+            <option value="max120">🚀 原寸 120fps（最高画質・Wi-Fi推奨）</option>
+            <option value="ultra">💎 1080p 60fps（高画質安定）</option>
+            <option value="high">⚡ 720p 60fps（標準・外出先OK）</option>
+            <option value="eco">🍃 540p 30fps（省通信）</option>
+          </select>
+          <button id="webRtcStartBtn" class="primary">🚀 WebRTC 接続</button>
+          <button id="webRtcStopBtn" class="danger">⏹ 切断</button>
+        </div>
+
+        <p id="rtcHint" class="muted mt">※操作されるスマホで「🖥️ 画面共有ON」と「👆 遠隔操作（ユーザー補助）」を許可して接続を押してください。画面をクリック＝タップ、ドラッグ＝スワイプできます。</p>
 
         <div class="screen-stage mt">
-          <img id="remoteScreenImg" class="hidden" alt="Remote Screen" />
-          <div id="screenPlaceholder" class="muted">「▶ 画面表示を開始」を押すとここに相手スマホの画面が映ります</div>
+          <video id="remoteVideo" class="hidden" autoplay playsinline muted></video>
+          <div id="videoPlaceholder" class="muted">「🚀 WebRTC 接続」を押すとリアルタイム動画がここに映ります</div>
         </div>
 
         <div class="row mt" style="justify-content:center">
           <button class="nav-btn" data-key="back">◀ 戻る</button>
-          <button class="nav-btn primary" data-key="home">● ホーム</button>
-          <button class="nav-btn" data-key="recents">■ 履歴</button>
-          <button class="nav-btn" data-key="notifications">🔔 通知バー</button>
+          <button class="nav-btn primary" data-key="home">⬤ ホーム</button>
+          <button class="nav-btn" data-key="recents">▢ 履歴</button>
+          <button class="nav-btn" data-key="notifications">🔔 通知欄</button>
+          <button id="webNavWake">💡 点灯</button>
           <button class="nav-btn" data-key="lock">🔒 ロック</button>
         </div>
 
         <div class="row mt">
-          <input id="remoteTextInput" type="text" placeholder="フォーカス中の入力欄へ文字を送信..." style="flex:1" />
+          <input id="remoteTextInput" type="text" placeholder="相手の入力欄へ文字を送信..." style="flex:1" />
           <button id="remoteTextBtn" class="primary">⌨️ 入力送信</button>
         </div>
       </div>
@@ -405,7 +418,7 @@
         <div class="card">
           <h3>📢 お知らせ配信</h3>
           <label>お知らせ</label><input id="adminNoticeInput" type="text" />
-          <label>推奨バージョン</label><input id="adminVersionInput" type="text" placeholder="1.2.0" />
+          <label>推奨バージョン</label><input id="adminVersionInput" type="text" placeholder="1.3.1" />
           <button id="adminSaveBtn" class="primary mt" style="width:100%">保存</button>
         </div>
         <div class="card">
@@ -416,6 +429,6 @@
     </section>
   </div>
 </div>
-<script type="module" src="app.js"></script>
+<script type="module" src="app.js?v=1.3.1"></script>
 </body>
 </html>
