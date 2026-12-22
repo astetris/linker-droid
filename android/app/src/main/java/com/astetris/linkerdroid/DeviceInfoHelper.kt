@@ -58,7 +58,7 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.2.0" } catch (_: Exception) { "1.2.0" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.3.0" } catch (_: Exception) { "1.3.0" }
 
         return hashMapOf(
             "name" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -80,7 +80,7 @@ object DeviceInfoHelper {
             "volMediaMax" to audio.getStreamMaxVolume(AudioManager.STREAM_MUSIC),
             "volRing" to audio.getStreamVolume(AudioManager.STREAM_RING),
             "volRingMax" to audio.getStreamMaxVolume(AudioManager.STREAM_RING),
-            "screenSharing" to ScreenCaptureManager.isCapturing,
+            "screenSharing" to WebRtcScreenHost.isCapturing,
             "remoteControlReady" to (LinkerAccessibilityService.instance != null),
             "online" to true
         )

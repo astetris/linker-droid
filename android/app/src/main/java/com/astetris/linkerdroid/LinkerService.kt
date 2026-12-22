@@ -109,7 +109,7 @@ class LinkerService : Service() {
         when (intent?.action) {
             ACTION_STOP_ALARM -> { stopFindAlarm(); return START_STICKY }
             ACTION_STOP_SCREEN -> {
-                ScreenCaptureManager.stop()
+                WebRtcScreenHost.stopCapture()
                 cloudScreenJob?.cancel()
                 startFgs(false, "画面共有を停止しました")
                 pushNow(user.uid)
@@ -125,18 +125,16 @@ class LinkerService : Service() {
                 }
                 if (code == Activity.RESULT_OK && data != null) {
                     startFgs(true, "🖥️ 画面共有中...")
-                    if (ScreenCaptureManager.start(this, code, data)) {
-                        cloudWatchUntil = System.currentTimeMillis() + 60_000L
-                        startCloudScreenUploader(user.uid)
+                    if (WebRtcScreenHost.startCapture(this, data) { pushNow(user.uid) }) {
                         pushNow(user.uid)
-                        mainHandler.post { Toast.makeText(this, "画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
+                        mainHandler.post { Toast.makeText(this, "WebRTC 60fps 画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
                     }
                 }
                 return START_STICKY
             }
         }
 
-        startFgs(ScreenCaptureManager.isCapturing, "起動中...")
+        startFgs(WebRtcScreenHost.isCapturing, "起動中...")
         ensureCoreStarted(user.uid, token)
         return START_STICKY
     }
@@ -164,11 +162,11 @@ class LinkerService : Service() {
         val deviceId = DeviceInfoHelper.getDeviceId(this)
         cloudScreenJob = scope.launch {
             var lastUploaded = 0L
-            while (isActive && ScreenCaptureManager.isCapturing) {
+            while (isActive && WebRtcScreenHost.isCapturing) {
                 val now = System.currentTimeMillis()
                 if (now <= cloudWatchUntil) {
-                    val jpg = ScreenCaptureManager.latestCloudJpeg
-                    val ts = ScreenCaptureManager.lastFrameTime
+                    val jpg = null as ByteArray?
+                    val ts = 0L
                     if (jpg != null && ts > lastUploaded && jpg.size < 380_000) {
                         lastUploaded = ts
                         val b64 = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
@@ -202,7 +200,7 @@ class LinkerService : Service() {
                     db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
                     checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
                     val ip = data["localIp"] as? String ?: ""
-                    val prefix = if (ScreenCaptureManager.isCapturing) "🖥️共有中 | " else ""
+                    val prefix = if (WebRtcScreenHost.isCapturing) "🖥️共有中 | " else ""
                     val text = prefix + if (ip.isNotEmpty()) "LAN: http://$ip:$PORT" else "オンライン待機中"
                     (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))
                 } catch (_: Exception) {}
@@ -246,9 +244,15 @@ class LinkerService : Service() {
 
     private fun executeCommand(uid: String, type: String, payload: Map<String, Any>) {
         when (type) {
+            "webrtc_join" -> {
+                val sid = payload["sessionId"] as? String ?: return
+                val preset = payload["preset"] as? String ?: "high"
+                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, preset)
+            }
+            "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
             "screen_keepalive" -> {
                 cloudWatchUntil = System.currentTimeMillis() + 45_000L
-                if (ScreenCaptureManager.isCapturing && cloudScreenJob?.isActive != true) startCloudScreenUploader(uid)
+                if (WebRtcScreenHost.isCapturing && cloudScreenJob?.isActive != true) startCloudScreenUploader(uid)
             }
             "remote_tap" -> {
                 val x = (payload["x"] as? Number)?.toFloat() ?: return
@@ -407,7 +411,7 @@ class LinkerService : Service() {
         .build()
 
     override fun onDestroy() {
-        isRunning = false; ScreenCaptureManager.stop(); cloudScreenJob?.cancel(); stopFindAlarm()
+        isRunning = false; WebRtcScreenHost.stopCapture(); cloudScreenJob?.cancel(); stopFindAlarm()
         cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
             db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))

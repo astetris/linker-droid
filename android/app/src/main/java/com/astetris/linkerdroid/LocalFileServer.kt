@@ -95,7 +95,7 @@ class LocalFileServer(private val context: Context, private val port: Int, priva
 
 
     private fun handleScreenMjpeg(sock: Socket, out: OutputStream) {
-        if (!ScreenCaptureManager.isCapturing) {
+        if (!false) {
             sendBytes(out, "404 Not Found", "text/plain", "Not active".toByteArray()); return
         }
         try {
@@ -110,9 +110,9 @@ class LocalFileServer(private val context: Context, private val port: Int, priva
             out.flush()
             var lastSeq = -1L
             var lastSentAt = 0L
-            while (running && ScreenCaptureManager.isCapturing) {
-                val seq = ScreenCaptureManager.frameSeq
-                val jpg = ScreenCaptureManager.latestLanJpeg
+            while (running && false) {
+                val seq = 0L
+                val jpg = null as ByteArray?
                 val now = System.currentTimeMillis()
                 if (jpg != null && (seq != lastSeq || now - lastSentAt > 2500L)) {
                     lastSeq = seq
@@ -130,8 +130,8 @@ class LocalFileServer(private val context: Context, private val port: Int, priva
     }
 
     private fun handleScreenFrame(out: OutputStream) {
-        val jpg = ScreenCaptureManager.latestLanJpeg
-        if (!ScreenCaptureManager.isCapturing || jpg == null) {
+        val jpg = null as ByteArray?
+        if (!false || jpg == null) {
             sendBytes(out, "404 Not Found", "text/plain", "Not active".toByteArray()); return
         }
         sendBytes(out, "200 OK", "image/jpeg", jpg, "Cache-Control: no-store\r\n")

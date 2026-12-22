@@ -5,29 +5,128 @@
     android:background="#050811"
     android:orientation="vertical">
 
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:gravity="center_vertical" android:orientation="horizontal" android:padding="8dp">
-        <Button android:id="@+id/btnRcClose" android:layout_width="wrap_content" android:layout_height="38dp" android:text="← 戻る" android:textSize="12sp" />
-        <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="8dp" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/txtRcTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="接続中..." android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-            <TextView android:id="@+id/txtRcStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="画面を待機中..." android:textColor="#94A3B8" android:textSize="11sp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#111A2E"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="6dp">
+
+        <Button
+            android:id="@+id/btnRcClose"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:text="← 戻る"
+            android:textSize="11sp" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginHorizontal="6dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/txtRcTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="接続中..."
+                android:textColor="#38BDF8"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txtRcStatus"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="WebRTC P2P接続中..."
+                android:textColor="#94A3B8"
+                android:textSize="11sp" />
         </LinearLayout>
-        <Button android:id="@+id/btnRcMode" android:layout_width="wrap_content" android:layout_height="38dp" android:text="LAN/雲切替" android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnRcQuality"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="4dp"
+            android:text="⚡720p60"
+            android:textSize="11sp" />
+
+        <Button
+            android:id="@+id/btnRcReconnect"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:text="🔄"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:background="#000000">
-        <ImageView android:id="@+id/imgRemoteScreen" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitCenter" />
-        <TextView android:id="@+id/txtRcHint" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_gravity="center" android:background="#AA0B1120" android:padding="14dp" android:text="相手スマホで「🖥️ 画面共有ON」にすると\nここにリアルタイム映像が表示されます" android:textAlignment="center" android:textColor="#E2E8F0" android:textSize="13sp" />
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="#000000">
+
+        <org.webrtc.SurfaceViewRenderer
+            android:id="@+id/surfaceRemoteScreen"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:layout_gravity="center" />
+
+        <TextView
+            android:id="@+id/txtRcHint"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center"
+            android:background="#CC0B1120"
+            android:padding="14dp"
+            android:text="WebRTC 60fps 映像を接続中...\n相手スマホで「🖥️ 画面共有ON」にしてください"
+            android:textAlignment="center"
+            android:textColor="#E2E8F0"
+            android:textSize="13sp" />
     </FrameLayout>
 
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:orientation="horizontal" android:paddingHorizontal="8dp" android:paddingTop="6dp">
-        <EditText android:id="@+id/editRcInput" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:hint="相手の入力欄へ文字を送信..." android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
-        <Button android:id="@+id/btnRcSendText" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginStart="6dp" android:text="入力" android:textSize="12sp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#111A2E"
+        android:orientation="horizontal"
+        android:paddingHorizontal="8dp"
+        android:paddingTop="4dp">
+
+        <EditText
+            android:id="@+id/editRcInput"
+            android:layout_width="0dp"
+            android:layout_height="38dp"
+            android:layout_weight="1"
+            android:hint="相手の入力欄へ文字を送信..."
+            android:textColor="#FFFFFF"
+            android:textColorHint="#64748B"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnRcSendText"
+            android:layout_width="wrap_content"
+            android:layout_height="38dp"
+            android:layout_marginStart="6dp"
+            android:text="入力"
+            android:textSize="12sp" />
     </LinearLayout>
 
-    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:orientation="horizontal" android:padding="6dp">
-        <Button android:id="@+id/btnNavBack" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="◀ 戻る" android:textSize="12sp" />
-        <Button android:id="@+id/btnNavHome" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="⬤ ホーム" android:textSize="12sp" />
-        <Button android:id="@+id/btnNavRecents" android:layout_width="0dp" android:layout_height="40dp" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="▢ 履歴" android:textSize="12sp" />
-        <Button android:id="@+id/btnNavNotif" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:text="🔔 通知" android:textSize="12sp" />
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#111A2E"
+        android:orientation="horizontal"
+        android:padding="5dp">
+
+        <Button android:id="@+id/btnNavBack" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="◀" android:textSize="13sp" />
+        <Button android:id="@+id/btnNavHome" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="⬤" android:textSize="13sp" />
+        <Button android:id="@+id/btnNavRecents" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="▢" android:textSize="13sp" />
+        <Button android:id="@+id/btnNavNotif" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="🔔" android:textSize="13sp" />
+        <Button android:id="@+id/btnNavWake" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="💡" android:textSize="13sp" />
+        <Button android:id="@+id/btnNavLock" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:text="🔒" android:textSize="13sp" />
     </LinearLayout>
 </LinearLayout>
