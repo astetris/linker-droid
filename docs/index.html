@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.1 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.2 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -47,7 +47,6 @@
     }
     button.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #06101f; border: none; }
     button.danger { background: var(--danger); color: #fff; border: none; }
-    button.success { background: var(--success); color: #042014; border: none; }
     button.sm { padding: 7px 11px; font-size: 0.8rem; border-radius: 9px; }
     header {
       position: sticky; top: 0; z-index: 20; background: var(--bg-card); border-bottom: 1px solid var(--border);
@@ -61,7 +60,7 @@
     }
     .container { max-width: 1140px; margin: 0 auto; padding: 16px; }
     .device-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 14px; }
-    .device-chip { min-width: 210px; background: var(--bg-card); border: 2px solid var(--border); border-radius: 16px; padding: 12px 14px; cursor: pointer; flex-shrink: 0; }
+    .device-chip { min-width: 220px; background: var(--bg-card); border: 2px solid var(--border); border-radius: 16px; padding: 12px 14px; cursor: pointer; flex-shrink: 0; }
     .device-chip.active { border-color: var(--accent); box-shadow: var(--shadow); }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #64748b; }
     .dot.online { background: var(--success); box-shadow: 0 0 8px var(--success); }
@@ -83,6 +82,14 @@
     .cam-preview { width: 100%; max-height: 360px; object-fit: contain; border-radius: 12px; background: #000; display: block; margin-top: 10px; }
     .timeline-img { max-width: 100%; max-height: 240px; border-radius: 10px; margin-top: 6px; }
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; background: var(--bg-card); border: 1px solid var(--border); }
+    .screen-stage {
+      background: #020617; border: 2px solid var(--border); border-radius: 16px;
+      display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; overflow: hidden;
+    }
+    #remoteScreenImg {
+      max-width: 100%; max-height: 68vh; border-radius: 10px; cursor: crosshair;
+      touch-action: none; user-select: none; -webkit-user-drag: none;
+    }
     #toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
       background: var(--accent); color: #06101f; font-weight: 800; padding: 10px 18px;
@@ -100,7 +107,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.1</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.2</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -122,7 +129,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.1</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.2</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -144,6 +151,7 @@
 
     <div class="tabs">
       <button class="tab-btn active" data-tab="dashboard">📊 ダッシュボード</button>
+      <button class="tab-btn" data-tab="remote">🖥️ 画面共有・遠隔操作</button>
       <button class="tab-btn" data-tab="notify">🔔 通知</button>
       <button class="tab-btn" data-tab="camera">📷 カメラ・音声</button>
       <button class="tab-btn" data-tab="files">📁 ファイル転送</button>
@@ -158,7 +166,7 @@
     <section id="tab-dashboard" class="tab-panel">
       <div id="noDeviceNotice" class="card hidden">
         <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.1」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+        <p class="muted">Android版「リンカードロイド v1.2」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
           <button class="primary mt">📦 最新APKをダウンロード</button>
         </a>
@@ -175,7 +183,7 @@
           <div class="stat-row mt"><span>RAM使用量</span><strong id="stRam">--</strong></div>
           <div class="bar"><div id="barRam" style="width:0%"></div></div>
           <div class="stat-row mt"><span>Wi-Fi / IP</span><span id="stNet">--</span></div>
-          <div class="stat-row"><span>モデル / バージョン</span><span id="stModel">--</span></div>
+          <div class="stat-row"><span>画面共有 / 遠隔操作</span><span id="stRemoteCaps">--</span></div>
         </div>
 
         <div class="card">
@@ -211,7 +219,41 @@
       </div>
     </section>
 
-    <!-- 2. 通知ミラーリング＆バッテリーアラート -->
+    <!-- 2. 画面共有＆遠隔操作 -->
+    <section id="tab-remote" class="tab-panel hidden">
+      <div class="card">
+        <h3>🖥️ 画面ミラーリング＆遠隔操作</h3>
+        <div class="row">
+          <select id="screenModeSelect" style="width:auto">
+            <option value="lan">🚀 LAN高速モード（同Wi-Fi）</option>
+            <option value="cloud">☁️ クラウド経由（外出先OK）</option>
+          </select>
+          <button id="screenStartBtn" class="primary">▶ 画面表示を開始</button>
+          <button id="screenStopBtn">⏹ 停止</button>
+        </div>
+        <p id="screenStatusMsg" class="muted mt">※操作される側のスマホで「🖥️ 画面共有を開始」と「👆 遠隔操作（ユーザー補助）」をONにすると、下の画面をクリック・ドラッグして操作できます。</p>
+
+        <div class="screen-stage mt">
+          <img id="remoteScreenImg" class="hidden" alt="Remote Screen" />
+          <div id="screenPlaceholder" class="muted">「▶ 画面表示を開始」を押すとここに相手スマホの画面が映ります</div>
+        </div>
+
+        <div class="row mt" style="justify-content:center">
+          <button class="nav-btn" data-key="back">◀ 戻る</button>
+          <button class="nav-btn primary" data-key="home">● ホーム</button>
+          <button class="nav-btn" data-key="recents">■ 履歴</button>
+          <button class="nav-btn" data-key="notifications">🔔 通知バー</button>
+          <button class="nav-btn" data-key="lock">🔒 ロック</button>
+        </div>
+
+        <div class="row mt">
+          <input id="remoteTextInput" type="text" placeholder="フォーカス中の入力欄へ文字を送信..." style="flex:1" />
+          <button id="remoteTextBtn" class="primary">⌨️ 入力送信</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. 通知 -->
     <section id="tab-notify" class="tab-panel hidden">
       <div class="grid">
         <div class="card">
@@ -221,59 +263,49 @@
             <button id="enableBrowserNotifBtn" class="sm">ブラウザ通知ON</button>
             <button id="clearNotifBtn" class="sm danger">履歴クリア</button>
           </div>
-          <div class="muted mt">※スマホ側で「通知アクセス権限」をONにするとリアルタイムで届きます。アプリ名の「ミュート」でフィルターできます。</div>
           <div id="mutedAppsBar" class="row mt"></div>
           <div id="notifList" class="list"></div>
         </div>
-
         <div class="card">
           <h3>⚡ バッテリーアラート設定</h3>
-          <p class="muted">スマホの電池が下限以下・上限以上になったときに自動で通知を飛ばします。</p>
           <label>低下アラート（%以下）</label>
           <input id="batLowInput" type="number" min="5" max="50" value="20" />
           <label>充電完了アラート（%以上）</label>
           <input id="batHighInput" type="number" min="60" max="100" value="80" />
-          <button id="saveBatAlertBtn" class="primary mt" style="width:100%">アラート閾値を保存</button>
+          <button id="saveBatAlertBtn" class="primary mt" style="width:100%">閾値を保存</button>
         </div>
       </div>
     </section>
 
-    <!-- 3. リモートカメラ＆音声 -->
+    <!-- 4. カメラ・音声 -->
     <section id="tab-camera" class="tab-panel hidden">
       <div class="grid">
         <div class="card">
-          <h3>📷 リモートカメラ（遠隔撮影＆ライブ）</h3>
+          <h3>📷 リモートカメラ</h3>
           <div class="row">
             <select id="camFacingSelect" style="flex:1">
               <option value="back">背面カメラ</option>
-              <option value="front">前面（イン）カメラ</option>
+              <option value="front">前面カメラ</option>
             </select>
             <label style="margin:0;display:flex;align-items:center;gap:4px">
               <input id="camFlashCheck" type="checkbox" /> ライトON
             </label>
           </div>
           <div class="row mt">
-            <button id="camSnapBtn" class="primary" style="flex:1">📸 遠隔シャッター（外出先OK）</button>
-            <button id="camLiveBtn" style="flex:1">🎥 LANライブ開始</button>
+            <button id="camSnapBtn" class="primary" style="flex:1">📸 遠隔撮影</button>
+            <button id="camLiveBtn" style="flex:1">🎥 LANライブ</button>
           </div>
-          <p id="camStatusText" class="muted mt">※スマホ側でカメラ権限を許可してください。</p>
-          <img id="camLiveImg" class="cam-preview hidden" alt="Camera Preview" />
+          <p id="camStatusText" class="muted mt"></p>
+          <img id="camLiveImg" class="cam-preview hidden" alt="Camera" />
           <div id="camSnapList" class="list"></div>
         </div>
-
         <div class="card">
-          <h3>🗣️ リモート読み上げ（TTS）</h3>
-          <p class="muted">入力した言葉を離れたスマホのスピーカーで音声読み上げします。</p>
-          <textarea id="ttsInput" rows="3" placeholder="スマホにしゃべらせたい言葉を入力..."></textarea>
+          <h3>🗣️ 読み上げ（TTS）＆ 🎙️ 周囲録音</h3>
+          <textarea id="ttsInput" rows="3" placeholder="スマホにしゃべらせたい言葉..."></textarea>
           <button id="ttsSendBtn" class="primary mt" style="width:100%">🔊 スマホで読み上げる</button>
-
-          <h3 class="mt" style="margin-top:22px">🎙️ リモート周囲録音（マイク）</h3>
-          <p class="muted">離れたスマホのマイクで周囲の音を録音し、タイムラインへ音声送信します。</p>
-          <div class="row">
+          <div class="row mt" style="margin-top:18px">
             <select id="recSecSelect" style="flex:1">
-              <option value="5">5秒間 録音</option>
-              <option value="10">10秒間 録音</option>
-              <option value="20">20秒間 録音</option>
+              <option value="5">5秒録音</option><option value="10">10秒録音</option><option value="20">20秒録音</option>
             </select>
             <button id="recStartBtn" class="danger" style="flex:1">⏺ 録音開始</button>
           </div>
@@ -281,18 +313,15 @@
       </div>
     </section>
 
-    <!-- 4. ファイル転送 -->
+    <!-- 5. ファイル転送 -->
     <section id="tab-files" class="tab-panel hidden">
       <div class="grid">
         <div class="card">
-          <h3>🚀 爆速LANファイルマネージャー（無制限）</h3>
-          <div class="item mt">
-            <div class="muted">接続先URL</div>
-            <div id="lanUrlText" style="font-weight:700;margin-top:4px;word-break:break-all">端末未選択</div>
-          </div>
+          <h3>🚀 爆速LANファイルマネージャー</h3>
+          <div class="item mt"><div id="lanUrlText" style="font-weight:700;word-break:break-all">端末未選択</div></div>
           <div class="row mt">
-            <button id="openLanBtn" class="primary" style="flex:1">📂 ファイルサーバーを開く</button>
-            <button id="copyLanBtn">URLコピー</button>
+            <button id="openLanBtn" class="primary" style="flex:1">📂 開く</button>
+            <button id="copyLanBtn">コピー</button>
           </div>
         </div>
         <div class="card">
@@ -303,83 +332,79 @@
       </div>
     </section>
 
-    <!-- 5. インストール済みアプリ＆APK抽出 -->
+    <!-- 6. アプリ管理 -->
     <section id="tab-apps" class="tab-panel hidden">
       <div class="card">
-        <h3>📦 インストール済みアプリ一覧＆APK抽出</h3>
+        <h3>📦 インストール済みアプリ＆APK抽出</h3>
         <div class="row">
-          <input id="appSearchInput" type="text" placeholder="アプリ名・パッケージ名で検索..." style="flex:1" />
-          <button id="syncAppsBtn" class="primary">🔄 スマホから一覧を取得</button>
+          <input id="appSearchInput" type="text" placeholder="検索..." style="flex:1" />
+          <button id="syncAppsBtn" class="primary">🔄 一覧を取得</button>
         </div>
-        <p class="muted mt">※同じWi-Fi内なら「⬇ APK抽出」でスマホ内のAPKファイルをそのままバックアップ保存できます。</p>
         <div id="appList" class="list"></div>
       </div>
     </section>
 
-    <!-- 6. クリップボード -->
+    <!-- 7. クリップボード -->
     <section id="tab-clipboard" class="tab-panel hidden">
       <div class="card">
         <h3>📋 クリップボード双方向同期</h3>
-        <textarea id="clipInput" rows="3" placeholder="スマホに送りたいテキスト..."></textarea>
+        <textarea id="clipInput" rows="3" placeholder="テキスト..."></textarea>
         <div class="row mt">
-          <button id="clipSendBtn" class="primary">📤 スマホへ送信＆履歴保存</button>
+          <button id="clipSendBtn" class="primary">📤 送信＆保存</button>
           <button id="clipReadBrowserBtn">📋 貼付</button>
         </div>
         <div id="clipList" class="list"></div>
       </div>
     </section>
 
-    <!-- 7. タイムライン -->
+    <!-- 8. タイムライン -->
     <section id="tab-timeline" class="tab-panel hidden">
       <div class="card">
-        <h3>💬 自分用タイムライン（Keep＆録音再生）</h3>
+        <h3>💬 自分用タイムライン</h3>
         <div class="row">
-          <input id="tlInput" type="text" placeholder="メモ・URLを送信..." style="flex:1" />
+          <input id="tlInput" type="text" placeholder="メモ・URL..." style="flex:1" />
           <button id="tlSendBtn" class="primary">送信</button>
         </div>
         <div class="row mt">
           <input id="tlFileInput" type="file" style="flex:1" />
-          <button id="tlFileBtn" class="sm">📎 ファイル添付(〜500KB)</button>
+          <button id="tlFileBtn" class="sm">📎 ファイル添付</button>
         </div>
         <div id="tlList" class="list"></div>
       </div>
     </section>
 
-    <!-- 8. 設定 -->
+    <!-- 9. 設定 -->
     <section id="tab-settings" class="tab-panel hidden">
       <div class="grid">
         <div class="card">
           <h3>👤 アカウント</h3>
           <p class="muted">メール：<strong id="settingsEmail"></strong></p>
           <p class="muted">UID：<code id="settingsUid"></code></p>
-          <button id="switchAccountBtn" class="mt">🔄 アカウント切替 / ログアウト</button>
+          <button id="switchAccountBtn" class="mt">🔄 ログアウト / 切替</button>
         </div>
         <div class="card">
-          <h3>📦 最新APKリリース</h3>
+          <h3>📦 最新APK</h3>
           <p id="releaseInfo" class="muted">確認中...</p>
           <div class="row mt">
             <button id="checkReleaseBtn" class="primary">再確認</button>
-            <a id="downloadApkBtn" href="https://github.com/astetris/linker-droid/releases/latest" target="_blank"><button>APKダウンロード</button></a>
+            <a id="downloadApkBtn" href="https://github.com/astetris/linker-droid/releases/latest" target="_blank"><button>APKページ</button></a>
           </div>
         </div>
         <div class="card">
-          <h3>⚠️ データリセット（2段階確認）</h3>
-          <p class="muted">実行するには <code>RESET</code> と入力してください。</p>
+          <h3>⚠️ データリセット</h3>
           <input id="resetConfirmInput" type="text" placeholder="RESET と入力" />
           <button id="resetDataBtn" class="danger mt" style="width:100%">全データ削除</button>
         </div>
       </div>
     </section>
 
-    <!-- 9. 管理者 -->
+    <!-- 10. 管理者 -->
     <section id="tab-admin" class="tab-panel hidden">
       <div class="grid">
         <div class="card">
-          <h3>📢 お知らせ・バージョン配信</h3>
-          <label>お知らせメッセージ</label>
-          <input id="adminNoticeInput" type="text" />
-          <label>推奨バージョン</label>
-          <input id="adminVersionInput" type="text" placeholder="1.1.0" />
+          <h3>📢 お知らせ配信</h3>
+          <label>お知らせ</label><input id="adminNoticeInput" type="text" />
+          <label>推奨バージョン</label><input id="adminVersionInput" type="text" placeholder="1.2.0" />
           <button id="adminSaveBtn" class="primary mt" style="width:100%">保存</button>
         </div>
         <div class="card">
