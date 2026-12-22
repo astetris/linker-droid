@@ -23,6 +23,17 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Restore Fixed Keystore
+        env:
+          LD_KEYSTORE_B64: ${{ secrets.LD_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$LD_KEYSTORE_B64" ]; then
+            echo "$LD_KEYSTORE_B64" | base64 -d > android/app/linkerdroid.keystore
+            echo "Fixed keystore restored."
+          else
+            echo "LD_KEYSTORE_B64 not set; using default debug keystore."
+          fi
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
@@ -33,18 +44,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.0.0.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.1.0.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.0.0.apk
+          path: LinkerDroid-v1.1.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.0
-          name: LinkerDroid v1.0.0
-          body: リンカードロイド v1.0.0 初回ビルド（自動生成APK）
-          files: LinkerDroid-v1.0.0.apk
+          tag_name: v1.1.0
+          name: LinkerDroid v1.1.0
+          body: リンカードロイド v1.1.0（Googleログイン・通知ミラーリング・リモートカメラ・読み上げ・周囲録音・アプリ管理・バッテリーアラート対応）
+          files: LinkerDroid-v1.1.0.apk
