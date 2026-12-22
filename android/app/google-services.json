@@ -1,0 +1,39 @@
+{
+  "project_info": {
+    "project_number": "447858658087",
+    "project_id": "linker-droid",
+    "storage_bucket": "linker-droid.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:447858658087:android:5655f6fe7b08a7587f3702",
+        "android_client_info": {
+          "package_name": "com.astetris.linkerdroid"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "447858658087-3274q74748at83l6bbqja6sf0ihvt2m1.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDMj3ERNp3nAHF0YzbXs_vc41shgTv8ZJg"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "447858658087-3274q74748at83l6bbqja6sf0ihvt2m1.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
