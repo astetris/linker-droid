@@ -24,7 +24,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.3.2").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.4.0").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -189,7 +189,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.3.2";
+    $("adminVersionInput").value = d.latestVersion || "1.4.0";
   }, () => {}));
 }
 
@@ -525,6 +525,258 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.3.2", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.4.0", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
+
+
+// ===== v1.4.0 Web版（BGM再生・見るだけモード・通話マイク＆カメラ・相手カメラPiP） =====
+let webBgmOn = true, webMicOn = false, webCamOn = false;
+let webViewOnly = false, webHostAllowsRemote = true;
+let webBgmDc = null, webAudioCtx = null, webNextPlayTime = 0;
+let webLocalStream = null, webCamSender = null, webMicSender = null;
+
+function refreshWebCallUi() {
+  const bBgm = $("webBgmToggle"), bMic = $("webMicToggle"), bCam = $("webCamToggle");
+  if (bBgm) bBgm.textContent = webBgmOn ? "🔊 BGM:ON" : "🔇 BGM:OFF";
+  if (bMic) bMic.textContent = webMicOn ? "🎤 マイク:ON" : "🎤 マイク:OFF";
+  if (bCam) bCam.textContent = webCamOn ? "📷 カメラ:ON" : "📷 カメラ:OFF";
+  const area = $("webRemoteControlArea");
+  if (area) area.classList.toggle("hidden", webViewOnly || !webHostAllowsRemote);
+}
+
+function playBgmPcmChunk(arrayBuf) {
+  if (!webBgmOn || !arrayBuf || arrayBuf.byteLength < 2) return;
+  if (!webAudioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    webAudioCtx = new AC({ sampleRate: 32000 });
+    webNextPlayTime = webAudioCtx.currentTime + 0.05;
+  }
+  if (webAudioCtx.state === "suspended") webAudioCtx.resume().catch(() => {});
+  const i16 = new Int16Array(arrayBuf);
+  const f32 = new Float32Array(i16.length);
+  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768.0;
+  const buf = webAudioCtx.createBuffer(1, f32.length, 32000);
+  buf.getChannelData(0).set(f32);
+  const src = webAudioCtx.createBufferSource();
+  src.buffer = buf;
+  src.connect(webAudioCtx.destination);
+  const now = webAudioCtx.currentTime;
+  if (webNextPlayTime < now || webNextPlayTime > now + 0.35) webNextPlayTime = now + 0.04;
+  src.start(webNextPlayTime);
+  webNextPlayTime += buf.duration;
+}
+
+async function syncWebLocalMedia() {
+  if (!webRtcPc) return;
+  try {
+    if (webMicOn && webMicSender) {
+      if (!webLocalStream || !webLocalStream.getAudioTracks().length) {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        webLocalStream = webLocalStream || new MediaStream();
+        s.getAudioTracks().forEach((t) => webLocalStream.addTrack(t));
+      }
+      const at = webLocalStream.getAudioTracks()[0];
+      if (at) { at.enabled = true; await webMicSender.replaceTrack(at); }
+    } else if (webMicSender) {
+      webLocalStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
+    }
+
+    if (webCamOn && webCamSender) {
+      let vt = webLocalStream?.getVideoTracks()[0];
+      if (!vt || vt.readyState === "ended") {
+        const s = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 640 } });
+        webLocalStream = webLocalStream || new MediaStream();
+        vt = s.getVideoTracks()[0];
+        if (vt) webLocalStream.addTrack(vt);
+      }
+      if (vt) { vt.enabled = true; await webCamSender.replaceTrack(vt); }
+      sendWebRtcControl({ type: "viewer_cam", enabled: true }, null, {});
+    } else if (webCamSender) {
+      webLocalStream?.getVideoTracks().forEach((t) => { t.stop(); webLocalStream.removeTrack(t); });
+      await webCamSender.replaceTrack(null);
+      sendWebRtcControl({ type: "viewer_cam", enabled: false }, null, {});
+    }
+  } catch (e) {
+    showToast("マイク/カメラ許可が必要です: " + e.message);
+  }
+}
+
+async function startWebRtcViewerV14() {
+  stopWebRtcViewer();
+  webLocalStream?.getTracks().forEach((t) => t.stop());
+  webLocalStream = null; webCamSender = null; webMicSender = null; webBgmDc = null;
+  if ($("hostCamVideo")) { $("hostCamVideo").srcObject = null; $("hostCamVideo").classList.add("hidden"); }
+
+  const d = getSelectedDevice();
+  if (!d || !currentUser) return showToast("端末を選択してください");
+
+  webViewOnly = ($("rtcViewOnly")?.value === "view");
+  refreshWebCallUi();
+
+  // ブラウザの音声自動再生ロック解除
+  if (webBgmOn && !webAudioCtx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    webAudioCtx = new AC({ sampleRate: 32000 });
+  }
+  webAudioCtx?.resume().catch(() => {});
+
+  $("rtcHud").textContent = "🔄 WebRTC 接続中...";
+  $("videoPlaceholder").textContent = "映像・音声ストリームを確立しています...";
+
+  const sessionId = "w_" + Date.now();
+  const sessionRef = doc(db, "users", currentUser.uid, "devices", d.id, "webrtc", sessionId);
+
+  const pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" },
+      { urls: "stun:stun1.l.google.com:19302" },
+      { urls: "stun:stun2.l.google.com:19302" }
+    ]
+  });
+  webRtcPc = pc;
+
+  // 固定3トランシーバー（0:相手画面 / 1:双方向カメラ / 2:双方向通話マイク）
+  pc.addTransceiver("video", { direction: "recvonly" });
+  const camTr = pc.addTransceiver("video", { direction: "sendrecv" });
+  const micTr = pc.addTransceiver("audio", { direction: "sendrecv" });
+  webCamSender = camTr.sender;
+  webMicSender = micTr.sender;
+
+  if (webMicOn || webCamOn) await syncWebLocalMedia();
+
+  webRtcDc = pc.createDataChannel("control", { ordered: true });
+  webRtcDc.onopen = () => {
+    sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
+    sendWebRtcControl({ type: "viewer_cam", enabled: webCamOn }, null, {});
+  };
+  webRtcDc.onmessage = (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      if (msg.type === "host_remote_allowed") {
+        webHostAllowsRemote = !!msg.enabled;
+        refreshWebCallUi();
+      } else if (msg.type === "host_cam") {
+        $("hostCamVideo")?.classList.toggle("hidden", !msg.enabled);
+      }
+    } catch {}
+  };
+
+  webBgmDc = pc.createDataChannel("bgm", { ordered: false, maxRetransmits: 0 });
+  webBgmDc.binaryType = "arraybuffer";
+  webBgmDc.onmessage = (ev) => {
+    if (ev.data instanceof ArrayBuffer) playBgmPcmChunk(ev.data);
+    else if (ev.data instanceof Blob) ev.data.arrayBuffer().then(playBgmPcmChunk);
+  };
+
+  let gotScreen = false;
+  pc.ontrack = (ev) => {
+    const mid = ev.transceiver?.mid;
+    const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
+    if (ev.track.kind === "audio") {
+      const aud = $("remoteVoiceAudio");
+      if (aud) { aud.srcObject = stream; aud.play().catch(() => {}); }
+    } else if (ev.track.kind === "video") {
+      if (mid === "0" || !gotScreen) {
+        gotScreen = true;
+        const v = $("remoteVideo");
+        v.srcObject = stream; v.classList.remove("hidden");
+        $("videoPlaceholder").classList.add("hidden");
+        v.play().catch(() => {});
+      } else {
+        const cv = $("hostCamVideo");
+        if (cv) { cv.srcObject = stream; cv.play().catch(() => {}); }
+      }
+    }
+  };
+
+  pc.onicecandidate = (ev) => {
+    if (ev.candidate) {
+      addDoc(collection(sessionRef, "viewerCandidates"), {
+        sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex, candidate: ev.candidate.candidate
+      });
+    }
+  };
+
+  pc.oniceconnectionstatechange = () => {
+    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+      prevBytes = 0; prevStatsTs = 0;
+      if (statsTimer) clearInterval(statsTimer);
+      statsTimer = setInterval(async () => {
+        if (!webRtcPc) return;
+        const stats = await webRtcPc.getStats();
+        let best = null;
+        stats.forEach((st) => {
+          if (st.type === "inbound-rtp" && (st.kind === "video" || st.mediaType === "video")) {
+            if (!best || ((st.frameWidth || 0) * (st.frameHeight || 0)) >= ((best.frameWidth || 0) * (best.frameHeight || 0))) best = st;
+          }
+        });
+        if (best && best.frameWidth > 0) {
+          const now = Date.now();
+          let mbps = 0;
+          if (prevStatsTs > 0 && now > prevStatsTs && best.bytesReceived >= prevBytes) {
+            mbps = ((best.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
+          }
+          prevBytes = best.bytesReceived || 0; prevStatsTs = now;
+          const tag = (webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮";
+          $("rtcHud").textContent = `${tag} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
+        }
+      }, 1000);
+    } else if (pc.iceConnectionState === "failed") {
+      $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
+    }
+  };
+
+  const offer = await pc.createOffer();
+  await pc.setLocalDescription(offer);
+  await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
+  await sendCommand("webrtc_join", {
+    sessionId,
+    priority: $("rtcPriority").value,
+    shortSide: Number($("rtcRes").value),
+    fps: Number($("rtcFps").value),
+    wantBgm: webBgmOn
+  }, true);
+
+  let applied = false;
+  webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
+    if (!snap.exists()) return;
+    const data = snap.data();
+    if (data.status === "screen_share_off") {
+      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
+      return;
+    }
+    if (!applied && data.answer?.sdp) {
+      applied = true;
+      await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+    }
+  }));
+
+  webRtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
+    snap.docChanges().forEach((chg) => {
+      if (chg.type === "added") {
+        const c = chg.doc.data();
+        pc.addIceCandidate(new RTCIceCandidate({ sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex, candidate: c.candidate })).catch(() => {});
+      }
+    });
+  }));
+}
+
+// ボタンにv1.4.0関数を紐付け
+$("webRtcStartBtn").onclick = startWebRtcViewerV14;
+$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
+$("webBgmToggle").onclick = () => {
+  webBgmOn = !webBgmOn;
+  sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
+  refreshWebCallUi();
+};
+$("webMicToggle").onclick = async () => { webMicOn = !webMicOn; await syncWebLocalMedia(); refreshWebCallUi(); };
+$("webCamToggle").onclick = async () => { webCamOn = !webCamOn; await syncWebLocalMedia(); refreshWebCallUi(); };
+
+// 見るだけモード時はWeb側のタップ送信を無効化
+const _origSendCtrl = sendWebRtcControl;
+sendWebRtcControl = (dcObj, fsType, fsPayload) => {
+  if ((webViewOnly || !webHostAllowsRemote) && ["tap", "swipe", "nav", "text"].includes(dcObj?.type)) return;
+  _origSendCtrl(dcObj, fsType, fsPayload);
+};
+refreshWebCallUi();
