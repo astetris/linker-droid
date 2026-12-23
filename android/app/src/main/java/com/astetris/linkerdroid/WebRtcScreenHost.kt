@@ -439,13 +439,13 @@ object WebRtcScreenHost {
                             val audioTrs = pc.transceivers.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
 
                             // 0番目ビデオ：ホスト画面共有
-                            videoTrs.getOrNull(0)?.let { tr ->
+                            videoTrs.getOrNull(0)?.also { tr ->
                                 tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
                                 tr.sender.setTrack(track, false)
                                 screenSender = tr.sender
                             }
                             // 1番目ビデオ：双方向カメラ（ON時のみSEND_RECVでカメラを確実に送信）
-                            videoTrs.getOrNull(1)?.let { tr ->
+                            videoTrs.getOrNull(1)?.also { tr ->
                                 camSender = tr.sender
                                 if (!extCall && hostCamEnabled) {
                                     val camSess = LiveCameraSession()
@@ -464,7 +464,7 @@ object WebRtcScreenHost {
                                 }
                             }
                             // 0番目オーディオ：通話ON時のみ開く（OFF時はINACTIVEでBGM高音質＆通話競合ゼロ）
-                            audioTrs.getOrNull(0)?.let { tr ->
+                            audioTrs.getOrNull(0)?.also { tr ->
                                 if (enableVoice) {
                                     tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
                                     if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
@@ -474,6 +474,7 @@ object WebRtcScreenHost {
                                         hostAudioSource = src
                                         hostAudioTrack = aTrack
                                         tr.sender.setTrack(aTrack, false)
+                                        Unit
                                     }
                                 } else {
                                     tr.setDirection(RtpTransceiver.RtpTransceiverDirection.INACTIVE)
@@ -546,14 +547,14 @@ object WebRtcScreenHost {
                     viewerCamActive = j.optBoolean("enabled", false)
                     onHostUiUpdate?.invoke()
                 }
-                "tap" -> if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performTap(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                "tap" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performTap(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat()) }
                 "swipe" -> if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performSwipe(
                     j.optDouble("x1", 0.5).toFloat(), j.optDouble("y1", 0.5).toFloat(),
                     j.optDouble("x2", 0.5).toFloat(), j.optDouble("y2", 0.5).toFloat(),
                     j.optLong("duration", 220L)
                 )
-                "nav" -> if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performNav(j.optString("action"))
-                "text" -> if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.inputText(j.optString("text"))
+                "nav" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performNav(j.optString("action")) }
+                "text" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.inputText(j.optString("text")) }
                 "wake" -> wakeScreen(ctx)
             }
         } catch (_: Exception) {}
