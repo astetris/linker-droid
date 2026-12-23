@@ -24,7 +24,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.4.0").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.4.1").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -189,7 +189,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.4.0";
+    $("adminVersionInput").value = d.latestVersion || "1.4.1";
   }, () => {}));
 }
 
@@ -525,16 +525,16 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.4.0", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.4.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
 
 
-// ===== v1.4.0 Web版（BGM再生・見るだけモード・通話マイク＆カメラ・相手カメラPiP） =====
+// ===== v1.4.1 Web版（BGM高音質分離・カメラ/マイク再ネゴシエーション対応） =====
 let webBgmOn = true, webMicOn = false, webCamOn = false;
-let webViewOnly = false, webHostAllowsRemote = true;
+let webViewOnly = false, webHostAllowsRemote = true, webHostNeedsVoice = false;
 let webBgmDc = null, webAudioCtx = null, webNextPlayTime = 0;
-let webLocalStream = null, webCamSender = null, webMicSender = null;
+let webLocalStream = null, webCamSender = null, webMicSender = null, webOwnVoiceActive = false;
 
 function refreshWebCallUi() {
   const bBgm = $("webBgmToggle"), bMic = $("webMicToggle"), bCam = $("webCamToggle");
@@ -567,41 +567,6 @@ function playBgmPcmChunk(arrayBuf) {
   webNextPlayTime += buf.duration;
 }
 
-async function syncWebLocalMedia() {
-  if (!webRtcPc) return;
-  try {
-    if (webMicOn && webMicSender) {
-      if (!webLocalStream || !webLocalStream.getAudioTracks().length) {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        webLocalStream = webLocalStream || new MediaStream();
-        s.getAudioTracks().forEach((t) => webLocalStream.addTrack(t));
-      }
-      const at = webLocalStream.getAudioTracks()[0];
-      if (at) { at.enabled = true; await webMicSender.replaceTrack(at); }
-    } else if (webMicSender) {
-      webLocalStream?.getAudioTracks().forEach((t) => { t.enabled = false; });
-    }
-
-    if (webCamOn && webCamSender) {
-      let vt = webLocalStream?.getVideoTracks()[0];
-      if (!vt || vt.readyState === "ended") {
-        const s = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 640 } });
-        webLocalStream = webLocalStream || new MediaStream();
-        vt = s.getVideoTracks()[0];
-        if (vt) webLocalStream.addTrack(vt);
-      }
-      if (vt) { vt.enabled = true; await webCamSender.replaceTrack(vt); }
-      sendWebRtcControl({ type: "viewer_cam", enabled: true }, null, {});
-    } else if (webCamSender) {
-      webLocalStream?.getVideoTracks().forEach((t) => { t.stop(); webLocalStream.removeTrack(t); });
-      await webCamSender.replaceTrack(null);
-      sendWebRtcControl({ type: "viewer_cam", enabled: false }, null, {});
-    }
-  } catch (e) {
-    showToast("マイク/カメラ許可が必要です: " + e.message);
-  }
-}
-
 async function startWebRtcViewerV14() {
   stopWebRtcViewer();
   webLocalStream?.getTracks().forEach((t) => t.stop());
@@ -612,9 +577,10 @@ async function startWebRtcViewerV14() {
   if (!d || !currentUser) return showToast("端末を選択してください");
 
   webViewOnly = ($("rtcViewOnly")?.value === "view");
+  const wantVoice = webMicOn || webHostNeedsVoice;
+  webOwnVoiceActive = wantVoice;
   refreshWebCallUi();
 
-  // ブラウザの音声自動再生ロック解除
   if (webBgmOn && !webAudioCtx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     webAudioCtx = new AC({ sampleRate: 32000 });
@@ -636,14 +602,47 @@ async function startWebRtcViewerV14() {
   });
   webRtcPc = pc;
 
-  // 固定3トランシーバー（0:相手画面 / 1:双方向カメラ / 2:双方向通話マイク）
+  // 0: 相手画面 (recvonly)
   pc.addTransceiver("video", { direction: "recvonly" });
-  const camTr = pc.addTransceiver("video", { direction: "sendrecv" });
-  const micTr = pc.addTransceiver("audio", { direction: "sendrecv" });
-  webCamSender = camTr.sender;
-  webMicSender = micTr.sender;
 
-  if (webMicOn || webCamOn) await syncWebLocalMedia();
+  // 1: 双方向カメラ（ON時のみOffer前にトラック取得してsendrecv確定）
+  if (webCamOn) {
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 640 } });
+      webLocalStream = webLocalStream || new MediaStream();
+      const vt = s.getVideoTracks()[0];
+      webLocalStream.addTrack(vt);
+      const camTr = pc.addTransceiver(vt, { direction: "sendrecv" });
+      webCamSender = camTr.sender;
+    } catch (e) {
+      webCamOn = false; refreshWebCallUi();
+      showToast("カメラ許可エラー: " + e.message);
+      webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
+    }
+  } else {
+    webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
+  }
+
+  // 2: 双方向マイク（通話OFF時はinactiveにしてBGM高音質＆通話競合回避）
+  if (wantVoice) {
+    if (webMicOn) {
+      try {
+        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+        webLocalStream = webLocalStream || new MediaStream();
+        const at = s.getAudioTracks()[0];
+        webLocalStream.addTrack(at);
+        webMicSender = pc.addTransceiver(at, { direction: "sendrecv" }).sender;
+      } catch (e) {
+        webMicOn = false; refreshWebCallUi();
+        showToast("マイク許可エラー: " + e.message);
+        webMicSender = pc.addTransceiver("audio", { direction: "recvonly" }).sender;
+      }
+    } else {
+      webMicSender = pc.addTransceiver("audio", { direction: "recvonly" }).sender;
+    }
+  } else {
+    webMicSender = pc.addTransceiver("audio", { direction: "inactive" }).sender;
+  }
 
   webRtcDc = pc.createDataChannel("control", { ordered: true });
   webRtcDc.onopen = () => {
@@ -658,6 +657,13 @@ async function startWebRtcViewerV14() {
         refreshWebCallUi();
       } else if (msg.type === "host_cam") {
         $("hostCamVideo")?.classList.toggle("hidden", !msg.enabled);
+      } else if (msg.type === "host_mic_off") {
+        webHostNeedsVoice = false;
+        if (!webMicOn && webOwnVoiceActive) startWebRtcViewerV14();
+      } else if (msg.type === "renegotiate") {
+        if (msg.reason === "host_mic") webHostNeedsVoice = true;
+        if (msg.reason === "host_voice_off") webHostNeedsVoice = false;
+        startWebRtcViewerV14();
       }
     } catch {}
   };
@@ -671,13 +677,14 @@ async function startWebRtcViewerV14() {
 
   let gotScreen = false;
   pc.ontrack = (ev) => {
-    const mid = ev.transceiver?.mid;
     const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
     if (ev.track.kind === "audio") {
       const aud = $("remoteVoiceAudio");
       if (aud) { aud.srcObject = stream; aud.play().catch(() => {}); }
     } else if (ev.track.kind === "video") {
-      if (mid === "0" || !gotScreen) {
+      const videoTrs = pc.getTransceivers().filter((t) => t.receiver?.track?.kind === "video");
+      const idx = videoTrs.indexOf(ev.transceiver);
+      if (idx === 0 || (idx === -1 && !gotScreen)) {
         gotScreen = true;
         const v = $("remoteVideo");
         v.srcObject = stream; v.classList.remove("hidden");
@@ -735,7 +742,8 @@ async function startWebRtcViewerV14() {
     priority: $("rtcPriority").value,
     shortSide: Number($("rtcRes").value),
     fps: Number($("rtcFps").value),
-    wantBgm: webBgmOn
+    wantBgm: webBgmOn,
+    wantVoice
   }, true);
 
   let applied = false;
@@ -762,18 +770,31 @@ async function startWebRtcViewerV14() {
   }));
 }
 
-// ボタンにv1.4.0関数を紐付け
-$("webRtcStartBtn").onclick = startWebRtcViewerV14;
+$("webRtcStartBtn").onclick = () => { webHostNeedsVoice = false; startWebRtcViewerV14(); };
 $("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
 $("webBgmToggle").onclick = () => {
   webBgmOn = !webBgmOn;
   sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
   refreshWebCallUi();
 };
-$("webMicToggle").onclick = async () => { webMicOn = !webMicOn; await syncWebLocalMedia(); refreshWebCallUi(); };
-$("webCamToggle").onclick = async () => { webCamOn = !webCamOn; await syncWebLocalMedia(); refreshWebCallUi(); };
+$("webMicToggle").onclick = () => {
+  webMicOn = !webMicOn;
+  refreshWebCallUi();
+  if (webRtcPc) startWebRtcViewerV14();
+};
+$("webCamToggle").onclick = async () => {
+  webCamOn = !webCamOn;
+  refreshWebCallUi();
+  if (webRtcPc) {
+    if (webCamOn) startWebRtcViewerV14();
+    else {
+      webLocalStream?.getVideoTracks().forEach((t) => { t.stop(); webLocalStream.removeTrack(t); });
+      if (webCamSender) await webCamSender.replaceTrack(null);
+      sendWebRtcControl({ type: "viewer_cam", enabled: false }, null, {});
+    }
+  }
+};
 
-// 見るだけモード時はWeb側のタップ送信を無効化
 const _origSendCtrl = sendWebRtcControl;
 sendWebRtcControl = (dcObj, fsType, fsPayload) => {
   if ((webViewOnly || !webHostAllowsRemote) && ["tap", "swipe", "nav", "text"].includes(dcObj?.type)) return;
