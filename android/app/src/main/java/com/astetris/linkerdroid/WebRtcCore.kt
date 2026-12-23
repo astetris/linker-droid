@@ -6,6 +6,7 @@ import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
+import org.webrtc.audio.JavaAudioDeviceModule
 
 object WebRtcCore {
     @Volatile private var initialized = false
@@ -28,10 +29,15 @@ object WebRtcCore {
                 .createInitializationOptions()
         )
         val egl = EglBase.create()
+        val adm = JavaAudioDeviceModule.builder(appCtx)
+            .setUseHardwareAcousticEchoCanceler(true)
+            .setUseHardwareNoiseSuppressor(true)
+            .createAudioDeviceModule()
         val encoderFactory = DefaultVideoEncoderFactory(egl.eglBaseContext, true, true)
         val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
         _eglBase = egl
         _factory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(adm)
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()

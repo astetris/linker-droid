@@ -140,11 +140,27 @@ class LinkerService : Service() {
     }
 
     private fun startFgs(includeProjection: Boolean, text: String) {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        var type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else 0
-        ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && includeProjection) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            }
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+            }
+        }
+        try {
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
+        } catch (_: SecurityException) {
+            val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+                else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            } else 0
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), fb)
+        }
     }
 
     private fun ensureCoreStarted(uid: String, token: String) {
@@ -253,7 +269,8 @@ class LinkerService : Service() {
                 val fps = (payload["fps"] as? Number)?.toInt() ?: defaultFps
                 val priority = payload["priority"] as? String ?: "smooth"
                 val bitrateKbps = (payload["bitrateKbps"] as? Number)?.toInt() ?: 0
-                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, shortSide, fps, priority, bitrateKbps)
+                val wantBgm = (payload["wantBgm"] as? Boolean) ?: true
+                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, shortSide, fps, priority, bitrateKbps, wantBgm)
             }
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
             "screen_keepalive" -> {
