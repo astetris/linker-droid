@@ -86,6 +86,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var surfaceViewerCam: SurfaceViewRenderer
     private var attachedViewerCam: VideoTrack? = null
     private var viewerCamInitialized = false
+    private var suppressSwitchEvents = false
 
     private lateinit var spinnerDevices: Spinner
     private lateinit var txtTargetInfo: TextView
@@ -143,44 +144,40 @@ class MainActivity : AppCompatActivity() {
         spinnerDevices = findViewById(R.id.spinnerDevices); txtTargetInfo = findViewById(R.id.txtTargetInfo)
         imgLastSnap = findViewById(R.id.imgLastSnap); txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
 
-        // ホスト側スイッチの初期値＆リスナー
-        swHostBgm.isChecked = WebRtcScreenHost.hostBgmEnabled
-        swHostAllowRemote.isChecked = WebRtcScreenHost.hostAllowRemoteControl
-        swHostMic.isChecked = WebRtcScreenHost.hostMicEnabled
-        swHostCam.isChecked = WebRtcScreenHost.hostCamEnabled
-        btnHostCamFlip.visibility = if (WebRtcScreenHost.hostCamEnabled) View.VISIBLE else View.GONE
-
         swHostBgm.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301)
-                toast("BGM共有にはマイク権限が必要です。許可後にもう一度画面共有ONにしてください")
+                toast("BGM共有にはマイク権限が必要です。許可後に画面共有をONにし直してください")
             }
             WebRtcScreenHost.setHostBgm(checked)
         }
         swHostAllowRemote.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
             WebRtcScreenHost.setHostAllowRemote(checked)
-            toast(if (checked) "👆 遠隔タッチを許可しました" else "👀 見るだけ専用（遠隔タッチ禁止）にしました")
+            toast(if (checked) "👆 遠隔タッチを許可しました" else "👀 見るだけ専用にしました")
         }
         swHostMic.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
-                swHostMic.isChecked = false
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301)
-                return@setOnCheckedChangeListener
+                syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301); return@setOnCheckedChangeListener
             }
-            WebRtcScreenHost.setHostMic(checked)
+            val ok = WebRtcScreenHost.setHostMic(this, checked)
+            if (!ok) toast("📞 他アプリ通話中のためマイクは使えません")
+            syncHostSwitches()
         }
         swHostCam.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
             if (checked && !hasPerm(Manifest.permission.CAMERA)) {
-                swHostCam.isChecked = false
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 302)
-                return@setOnCheckedChangeListener
+                syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 302); return@setOnCheckedChangeListener
             }
-            WebRtcScreenHost.setHostCam(this, checked)
-            btnHostCamFlip.visibility = if (checked) View.VISIBLE else View.GONE
+            val ok = WebRtcScreenHost.setHostCam(this, checked)
+            if (!ok) toast("📞 他アプリ通話中のためカメラは使えません")
+            syncHostSwitches()
         }
         btnHostCamFlip.setOnClickListener { WebRtcScreenHost.switchHostCam() }
 
-        WebRtcScreenHost.onHostUiUpdate = { runOnUiThread { syncViewerCamPreview(); refreshUi() } }
+        WebRtcScreenHost.onHostUiUpdate = { runOnUiThread { syncHostSwitches(); syncViewerCamPreview(); refreshUi() } }
 
         tabHostBtn.setOnClickListener { switchTab(false) }
         tabControlBtn.setOnClickListener { switchTab(true) }
@@ -283,10 +280,26 @@ class MainActivity : AppCompatActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasPerm(Manifest.permission.POST_NOTIFICATIONS)) {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.POST_NOTIFICATIONS), 100)
         }
+        syncHostSwitches()
         refreshUi()
     }
 
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun syncHostSwitches() {
+        val ext = WebRtcScreenHost.enforceExternalCallGuard(this)
+        suppressSwitchEvents = true
+        swHostBgm.isChecked = WebRtcScreenHost.hostBgmEnabled
+        swHostAllowRemote.isChecked = WebRtcScreenHost.hostAllowRemoteControl
+        swHostMic.isChecked = !ext && WebRtcScreenHost.hostMicEnabled
+        swHostCam.isChecked = !ext && WebRtcScreenHost.hostCamEnabled
+        swHostMic.isEnabled = !ext
+        swHostCam.isEnabled = !ext
+        swHostMic.text = if (ext) "📞 他アプリ通話中のためマイク自動ロック" else "🎤 このスマホのマイク（通話）"
+        swHostCam.text = if (ext) "📞 他アプリ通話中のためカメラ自動ロック" else "📷 このスマホのカメラを相手に映す"
+        btnHostCamFlip.visibility = if (!ext && WebRtcScreenHost.hostCamEnabled) View.VISIBLE else View.GONE
+        suppressSwitchEvents = false
+    }
 
     private fun syncViewerCamPreview() {
         val show = WebRtcScreenHost.viewerCamActive && WebRtcScreenHost.remoteViewerCamTrack != null
@@ -310,7 +323,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    override fun onResume() { super.onResume(); syncViewerCamPreview(); refreshUi() }
+    override fun onResume() { super.onResume(); syncHostSwitches(); syncViewerCamPreview(); refreshUi() }
 
     override fun onDestroy() {
         WebRtcScreenHost.onHostUiUpdate = null
@@ -365,7 +378,7 @@ class MainActivity : AppCompatActivity() {
                     localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
                     serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
                     screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
-                    appVersion = d.getString("appVersion") ?: "1.4.0"
+                    appVersion = d.getString("appVersion") ?: "1.4.1"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -415,7 +428,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.0" } catch (_: Exception) { "1.4.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.1" } catch (_: Exception) { "1.4.1" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

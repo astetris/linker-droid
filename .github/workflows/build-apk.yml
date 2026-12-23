@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.4.0.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.4.1.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.4.0.apk
+          path: LinkerDroid-v1.4.1.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.0
-          name: LinkerDroid v1.4.0 (BGM共有・見るだけ・通話カメラ対応)
-          body: リンカードロイド v1.4.0（BGM内部音声共有・画面共有のみモード・端末別マイク＆カメラ通話ON/OFF・相手カメラPiP対応）
-          files: LinkerDroid-v1.4.0.apk
+          tag_name: v1.4.1
+          name: LinkerDroid v1.4.1 (通話自動ガード・BGM分離・カメラ切替修正)
+          body: リンカードロイド v1.4.1（外部通話中のマイク＆カメラ自動ロック・マイクOFF時のBGM高音質維持・接続中のカメラ/マイクON切替不具合を修正）
+          files: LinkerDroid-v1.4.1.apk

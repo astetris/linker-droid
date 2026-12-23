@@ -78,11 +78,9 @@ class LinkerService : Service() {
     private var alertListener: ListenerRegistration? = null
     private var alarmPlayer: MediaPlayer? = null
     private var flashJob: Job? = null
-    private var cloudScreenJob: Job? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
-    @Volatile private var cloudWatchUntil = 0L
     private var batLowThreshold = 20
     private var batHighThreshold = 80
     private var lowAlertSent = false
@@ -110,7 +108,6 @@ class LinkerService : Service() {
             ACTION_STOP_ALARM -> { stopFindAlarm(); return START_STICKY }
             ACTION_STOP_SCREEN -> {
                 WebRtcScreenHost.stopCapture()
-                cloudScreenJob?.cancel()
                 startFgs(false, "画面共有を停止しました")
                 pushNow(user.uid)
                 return START_STICKY
@@ -125,10 +122,9 @@ class LinkerService : Service() {
                 }
                 if (code == Activity.RESULT_OK && data != null) {
                     startFgs(true, "🖥️ 画面共有中...")
-                    if (WebRtcScreenHost.startCapture(this, data) { pushNow(user.uid) }) {
-                        pushNow(user.uid)
-                        mainHandler.post { Toast.makeText(this, "WebRTC 60fps 画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
-                    }
+                    WebRtcScreenHost.startCapture(this, data) { pushNow(user.uid) }
+                    pushNow(user.uid)
+                    mainHandler.post { Toast.makeText(this, "画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
                 }
                 return START_STICKY
             }
@@ -144,22 +140,25 @@ class LinkerService : Service() {
             if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else 0
+
+        // 不要なマイク/カメラFGS権限は付けず、必要時かつ許可済み時のみ安全に追加
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && includeProjection) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+            val extCall = CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)
+            if (!extCall && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            if (!extCall && WebRtcScreenHost.hostCamEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
         }
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
         } catch (_: SecurityException) {
-            val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val safeType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else 0
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), fb)
+            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), safeType)
         }
     }
 
@@ -169,28 +168,16 @@ class LinkerService : Service() {
             fileServer = LocalFileServer(this, PORT, token).also { it.start() }
             startAlertSettingsListener(uid)
             startHeartbeat(uid, token)
+            startCallGuardLoop()
             startCommandListener(uid)
         }
     }
 
-    private fun startCloudScreenUploader(uid: String) {
-        cloudScreenJob?.cancel()
-        val deviceId = DeviceInfoHelper.getDeviceId(this)
-        cloudScreenJob = scope.launch {
-            var lastUploaded = 0L
-            while (isActive && WebRtcScreenHost.isCapturing) {
-                val now = System.currentTimeMillis()
-                if (now <= cloudWatchUntil) {
-                    val jpg = null as ByteArray?
-                    val ts = 0L
-                    if (jpg != null && ts > lastUploaded && jpg.size < 380_000) {
-                        lastUploaded = ts
-                        val b64 = "data:image/jpeg;base64," + Base64.encodeToString(jpg, Base64.NO_WRAP)
-                        db.collection("users").document(uid).collection("devices").document(deviceId)
-                            .collection("meta").document("screen").set(mapOf("imageData" to b64, "ts" to now))
-                    }
-                }
-                delay(550)
+    private fun startCallGuardLoop() {
+        scope.launch {
+            while (isActive && isRunning) {
+                WebRtcScreenHost.enforceExternalCallGuard(this@LinkerService)
+                delay(1500)
             }
         }
     }
@@ -270,19 +257,19 @@ class LinkerService : Service() {
                 val priority = payload["priority"] as? String ?: "smooth"
                 val bitrateKbps = (payload["bitrateKbps"] as? Number)?.toInt() ?: 0
                 val wantBgm = (payload["wantBgm"] as? Boolean) ?: true
-                WebRtcScreenHost.handleViewerJoin(this, uid, DeviceInfoHelper.getDeviceId(this), sid, shortSide, fps, priority, bitrateKbps, wantBgm)
+                val wantVoice = (payload["wantVoice"] as? Boolean) ?: false
+                WebRtcScreenHost.handleViewerJoin(
+                    this, uid, DeviceInfoHelper.getDeviceId(this), sid,
+                    shortSide, fps, priority, bitrateKbps, wantBgm, wantVoice
+                )
             }
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
-            "screen_keepalive" -> {
-                cloudWatchUntil = System.currentTimeMillis() + 45_000L
-                if (WebRtcScreenHost.isCapturing && cloudScreenJob?.isActive != true) startCloudScreenUploader(uid)
-            }
-            "remote_tap" -> {
+            "remote_tap" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
                 val x = (payload["x"] as? Number)?.toFloat() ?: return
                 val y = (payload["y"] as? Number)?.toFloat() ?: return
                 LinkerAccessibilityService.instance?.performTap(x, y)
             }
-            "remote_swipe" -> {
+            "remote_swipe" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
                 val x1 = (payload["x1"] as? Number)?.toFloat() ?: return
                 val y1 = (payload["y1"] as? Number)?.toFloat() ?: return
                 val x2 = (payload["x2"] as? Number)?.toFloat() ?: return
@@ -290,8 +277,12 @@ class LinkerService : Service() {
                 val dur = (payload["duration"] as? Number)?.toLong() ?: 260L
                 LinkerAccessibilityService.instance?.performSwipe(x1, y1, x2, y2, dur)
             }
-            "remote_nav" -> LinkerAccessibilityService.instance?.performNav(payload["action"] as? String ?: "")
-            "remote_text" -> LinkerAccessibilityService.instance?.inputText(payload["text"] as? String ?: "")
+            "remote_nav" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                LinkerAccessibilityService.instance?.performNav(payload["action"] as? String ?: "")
+            }
+            "remote_text" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                LinkerAccessibilityService.instance?.inputText(payload["text"] as? String ?: "")
+            }
             "open_url" -> {
                 val url = payload["url"] as? String ?: return
                 mainHandler.post { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
@@ -329,6 +320,7 @@ class LinkerService : Service() {
             "refresh_status" -> pushNow(uid)
             "speak_text" -> { val t = payload["text"] as? String ?: return; if (ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "ld_tts") }
             "camera_snap" -> {
+                if (CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)) return
                 val useFront = payload["facing"] == "front"; val flash = payload["flash"] == true
                 scope.launch {
                     val jpg = RemoteCameraHelper.captureJpeg(this@LinkerService, useFront, flash, 640) ?: return@launch
@@ -339,6 +331,7 @@ class LinkerService : Service() {
                 }
             }
             "record_audio" -> {
+                if (CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)) return
                 val sec = ((payload["seconds"] as? Number)?.toInt() ?: 5).coerceIn(3, 20)
                 scope.launch { recordAndUploadAudio(uid, sec) }
             }
@@ -434,7 +427,7 @@ class LinkerService : Service() {
         .build()
 
     override fun onDestroy() {
-        isRunning = false; WebRtcScreenHost.stopCapture(); cloudScreenJob?.cancel(); stopFindAlarm()
+        isRunning = false; WebRtcScreenHost.stopCapture(); stopFindAlarm()
         cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
             db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))

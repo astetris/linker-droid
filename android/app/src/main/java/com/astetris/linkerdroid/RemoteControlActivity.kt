@@ -2,11 +2,9 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Color
-import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -54,7 +52,7 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val db by lazy { FirebaseFirestore.getInstance() }
-    private val statsHandler = Handler(Looper.getMainLooper())
+    private val mainHandler = Handler(Looper.getMainLooper())
     private val bgmPlayer = BgmAudioPlayer()
 
     private lateinit var screenContainer: FrameLayout
@@ -66,7 +64,6 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var txtSetupSummary: TextView
     private lateinit var rcControlBars: LinearLayout
 
-    // 設定画面ボタン
     private lateinit var btnSessionControl: Button
     private lateinit var btnSessionViewOnly: Button
     private lateinit var btnPreBgm: Button
@@ -82,7 +79,6 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var btnFps60: Button
     private lateinit var btnFps120: Button
 
-    // 接続中ツールバー
     private lateinit var btnLiveMode: Button
     private lateinit var btnLiveBgm: Button
     private lateinit var btnLiveMic: Button
@@ -103,7 +99,6 @@ class RemoteControlActivity : AppCompatActivity() {
     private var sessionListener: ListenerRegistration? = null
     private var hostCandListener: ListenerRegistration? = null
 
-    // ユーザー選択状態
     private var viewOnlyMode = false
     private var hostAllowsRemote = true
     private var hostCamVisible = false
@@ -113,6 +108,10 @@ class RemoteControlActivity : AppCompatActivity() {
     private var micEnabled = false
     private var camEnabled = false
     private var camFront = true
+
+    private var ownVoiceActive = false
+    private var hostNeedsVoice = false
+    private var externalCallBlocked = false
 
     private var selPriority = "smooth"
     private var selShortSide = 720
@@ -126,6 +125,33 @@ class RemoteControlActivity : AppCompatActivity() {
     private var downX = 0f; private var downY = 0f
     private var downRx = 0f; private var downRy = 0f
     private var downTime = 0L
+
+    private val callGuardRunnable = object : Runnable {
+        override fun run() {
+            val blocked = CallStateGuard.isExternalCallActive(this@RemoteControlActivity, ownVoiceActive)
+            if (blocked != externalCallBlocked) {
+                externalCallBlocked = blocked
+                if (blocked && (micEnabled || camEnabled || ownVoiceActive)) {
+                    val hadVoice = ownVoiceActive
+                    micEnabled = false
+                    camEnabled = false
+                    hostNeedsVoice = false
+                    viewerCamSession?.stop(); viewerCamSession = null
+                    try { viewerCamSender?.setTrack(null, false) } catch (_: Exception) {}
+                    try { viewerAudioTrack?.setEnabled(false) } catch (_: Exception) {}
+                    sendControl(JSONObject().put("type", "viewer_cam").put("enabled", false), null, emptyMap())
+                    Toast.makeText(this@RemoteControlActivity, "📞 通話中のためマイク・カメラを自動停止しました", Toast.LENGTH_SHORT).show()
+                    if (hadVoice && peerConnection != null) {
+                        ownVoiceActive = false
+                        startWebRtcSession()
+                    }
+                }
+                refreshSetupUi()
+                refreshLiveBars()
+            }
+            mainHandler.postDelayed(this, 1500L)
+        }
+    }
 
     private val statsRunnable = object : Runnable {
         override fun run() {
@@ -157,12 +183,13 @@ class RemoteControlActivity : AppCompatActivity() {
                     runOnUiThread {
                         txtHint.visibility = View.GONE
                         val tag = if (isControlActive()) "🎮" else "👀"
-                        txtStatus.text = String.format(Locale.US, "%s %dx%d | %dfps | %.1fMbps", tag, bestW, bestH, bestFps, mbps)
+                        val callTag = if (externalCallBlocked) "📞" else ""
+                        txtStatus.text = String.format(Locale.US, "%s%s %dx%d | %dfps | %.1fMbps", tag, callTag, bestW, bestH, bestFps, mbps)
                         updateSurfaceLayout()
                     }
                 }
             }
-            statsHandler.postDelayed(this, 1000L)
+            mainHandler.postDelayed(this, 1000L)
         }
     }
 
@@ -213,6 +240,7 @@ class RemoteControlActivity : AppCompatActivity() {
         selFps = prefs.getInt("fps", 60)
         viewOnlyMode = prefs.getBoolean("viewOnly", false)
         bgmEnabled = prefs.getBoolean("bgmEnabled", true)
+        externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
 
         WebRtcCore.ensureInit(this)
         val eglCtx = WebRtcCore.eglBase(this).eglBaseContext
@@ -233,7 +261,6 @@ class RemoteControlActivity : AppCompatActivity() {
         surfaceView.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         surfaceView.setEnableHardwareScaler(false)
 
-        // 相手カメラPiP（メイン映像の前面に重ねる設定）
         surfaceHostCam.init(eglCtx, null)
         surfaceHostCam.setZOrderMediaOverlay(true)
         surfaceHostCam.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
@@ -248,21 +275,20 @@ class RemoteControlActivity : AppCompatActivity() {
 
         screenContainer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSurfaceLayout() }
 
-        // 接続前設定パネル
         btnSessionControl.setOnClickListener { viewOnlyMode = false; refreshSetupUi(); refreshLiveBars() }
         btnSessionViewOnly.setOnClickListener { viewOnlyMode = true; refreshSetupUi(); refreshLiveBars() }
         btnPreBgm.setOnClickListener { bgmEnabled = !bgmEnabled; bgmPlayer.muted = !bgmEnabled; refreshSetupUi(); refreshLiveBars() }
         btnPreMic.setOnClickListener {
+            if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はマイクを使えません", Toast.LENGTH_SHORT).show()
             if (!micEnabled && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401)
-                return@setOnClickListener
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401); return@setOnClickListener
             }
             micEnabled = !micEnabled; refreshSetupUi(); refreshLiveBars()
         }
         btnPreCam.setOnClickListener {
+            if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はカメラを使えません", Toast.LENGTH_SHORT).show()
             if (!camEnabled && !hasPerm(Manifest.permission.CAMERA)) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402)
-                return@setOnClickListener
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402); return@setOnClickListener
             }
             camEnabled = !camEnabled; refreshSetupUi(); refreshLiveBars()
         }
@@ -290,16 +316,17 @@ class RemoteControlActivity : AppCompatActivity() {
                 .putBoolean("viewOnly", viewOnlyMode)
                 .putBoolean("bgmEnabled", bgmEnabled)
                 .apply()
+            hostNeedsVoice = false
             setupOverlay.visibility = View.GONE
             refreshLiveBars()
             startWebRtcSession()
         }
 
-        // 接続中ライブ切替ボタン
+        // 接続中ツールバー
         btnLiveMode.setOnClickListener {
             viewOnlyMode = !viewOnlyMode
             refreshLiveBars()
-            Toast.makeText(this, if (viewOnlyMode) "👀 見るだけモードに切替" else "🎮 遠隔操作モードに切替", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, if (viewOnlyMode) "👀 見るだけモード" else "🎮 遠隔操作モード", Toast.LENGTH_SHORT).show()
         }
         btnLiveBgm.setOnClickListener {
             bgmEnabled = !bgmEnabled
@@ -308,22 +335,41 @@ class RemoteControlActivity : AppCompatActivity() {
             refreshLiveBars()
         }
         btnLiveMic.setOnClickListener {
+            if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はマイクを使えません", Toast.LENGTH_SHORT).show()
             if (!micEnabled && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401)
-                return@setOnClickListener
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401); return@setOnClickListener
             }
             micEnabled = !micEnabled
-            viewerAudioTrack?.setEnabled(micEnabled)
             refreshLiveBars()
+            if (peerConnection != null) {
+                if (micEnabled && !ownVoiceActive) {
+                    Toast.makeText(this, "🎤 通話音声を接続中...", Toast.LENGTH_SHORT).show()
+                    startWebRtcSession()
+                } else if (!micEnabled && ownVoiceActive && !hostNeedsVoice) {
+                    Toast.makeText(this, "🔇 通話OFF（高音質BGMモードへ復帰）", Toast.LENGTH_SHORT).show()
+                    startWebRtcSession()
+                } else {
+                    viewerAudioTrack?.setEnabled(micEnabled)
+                }
+            }
         }
         btnLiveCam.setOnClickListener {
+            if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はカメラを使えません", Toast.LENGTH_SHORT).show()
             if (!camEnabled && !hasPerm(Manifest.permission.CAMERA)) {
-                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402)
-                return@setOnClickListener
+                ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402); return@setOnClickListener
             }
             camEnabled = !camEnabled
-            syncViewerCamera()
             refreshLiveBars()
+            if (peerConnection != null) {
+                if (camEnabled) {
+                    Toast.makeText(this, "📷 カメラを接続中...", Toast.LENGTH_SHORT).show()
+                    startWebRtcSession()
+                } else {
+                    try { viewerCamSender?.setTrack(null, false) } catch (_: Exception) {}
+                    viewerCamSession?.stop(); viewerCamSession = null
+                    sendControl(JSONObject().put("type", "viewer_cam").put("enabled", false), null, emptyMap())
+                }
+            }
         }
         btnLiveCamFlip.setOnClickListener {
             camFront = !camFront
@@ -391,6 +437,7 @@ class RemoteControlActivity : AppCompatActivity() {
         setupOverlay.visibility = View.VISIBLE
         refreshSetupUi()
         refreshLiveBars()
+        mainHandler.postDelayed(callGuardRunnable, 1200L)
     }
 
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -422,10 +469,11 @@ class RemoteControlActivity : AppCompatActivity() {
         styleBtn(btnSessionViewOnly, viewOnlyMode, "#A855F7")
         btnPreBgm.text = if (bgmEnabled) "🔊 BGM:ON" else "🔇 BGM:OFF"
         styleBtn(btnPreBgm, bgmEnabled, "#10B981")
-        btnPreMic.text = if (micEnabled) "🎤 マイク:ON" else "🎤 マイク:OFF"
-        styleBtn(btnPreMic, micEnabled, "#10B981")
-        btnPreCam.text = if (camEnabled) "📷 カメラ:ON" else "📷 カメラ:OFF"
-        styleBtn(btnPreCam, camEnabled, "#10B981")
+
+        btnPreMic.text = if (externalCallBlocked) "📞通話中" else if (micEnabled) "🎤 マイク:ON" else "🎤 マイク:OFF"
+        styleBtn(btnPreMic, !externalCallBlocked && micEnabled, "#10B981")
+        btnPreCam.text = if (externalCallBlocked) "📞通話中" else if (camEnabled) "📷 カメラ:ON" else "📷 カメラ:OFF"
+        styleBtn(btnPreCam, !externalCallBlocked && camEnabled, "#10B981")
 
         styleBtn(btnModeSmooth, selPriority == "smooth")
         styleBtn(btnModeQuality, selPriority == "quality")
@@ -439,7 +487,8 @@ class RemoteControlActivity : AppCompatActivity() {
 
         val ctlLabel = if (viewOnlyMode) "👀 見るだけ" else "🎮 遠隔操作"
         val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
-        txtSetupSummary.text = "$ctlLabel / $resLabel ${selFps}fps / BGM:${if (bgmEnabled) "ON" else "OFF"} / 🎤:${if (micEnabled) "ON" else "OFF"} / 📷:${if (camEnabled) "ON" else "OFF"}"
+        val note = if (externalCallBlocked) "\n📞 他アプリ通話中のためマイク・カメラ自動ロック中" else ""
+        txtSetupSummary.text = "$ctlLabel / $resLabel ${selFps}fps / BGM:${if (bgmEnabled) "ON" else "OFF"} / 🎤:${if (micEnabled) "ON" else "OFF"} / 📷:${if (camEnabled) "ON" else "OFF"}$note"
     }
 
     private fun refreshLiveBars() {
@@ -451,34 +500,14 @@ class RemoteControlActivity : AppCompatActivity() {
         btnLiveBgm.text = if (bgmEnabled) "🔊BGM" else "🔇BGM"
         styleBtn(btnLiveBgm, bgmEnabled, "#10B981")
 
-        btnLiveMic.text = if (micEnabled) "🎤通話ON" else "🎤静音"
-        styleBtn(btnLiveMic, micEnabled, "#10B981")
+        btnLiveMic.text = if (externalCallBlocked) "📞通話中" else if (micEnabled) "🎤通話ON" else "🎤静音"
+        styleBtn(btnLiveMic, !externalCallBlocked && micEnabled, "#10B981")
 
-        btnLiveCam.text = if (camEnabled) "📷ON" else "📷OFF"
-        styleBtn(btnLiveCam, camEnabled, "#10B981")
-        btnLiveCamFlip.visibility = if (camEnabled) View.VISIBLE else View.GONE
+        btnLiveCam.text = if (externalCallBlocked) "📞通話中" else if (camEnabled) "📷ON" else "📷OFF"
+        styleBtn(btnLiveCam, !externalCallBlocked && camEnabled, "#10B981")
+        btnLiveCamFlip.visibility = if (!externalCallBlocked && camEnabled) View.VISIBLE else View.GONE
 
         surfaceHostCam.visibility = if (hostCamVisible && setupOverlay.visibility != View.VISIBLE) View.VISIBLE else View.GONE
-    }
-
-    private fun syncViewerCamera() {
-        val sender = viewerCamSender ?: return
-        if (camEnabled) {
-            if (viewerCamSession == null) viewerCamSession = LiveCameraSession()
-            val track = viewerCamSession?.videoTrack ?: viewerCamSession?.start(this, camFront)
-            try { sender.setTrack(track, false) } catch (_: Exception) {}
-            try {
-                val p = sender.parameters
-                p.encodings?.forEach { it.maxBitrateBps = 900_000; it.maxFramerate = 24 }
-                sender.parameters = p
-            } catch (_: Exception) {}
-            sendControl(JSONObject().put("type", "viewer_cam").put("enabled", track != null), null, emptyMap())
-        } else {
-            try { sender.setTrack(null, false) } catch (_: Exception) {}
-            viewerCamSession?.stop()
-            viewerCamSession = null
-            sendControl(JSONObject().put("type", "viewer_cam").put("enabled", false), null, emptyMap())
-        }
     }
 
     private fun requestMaxRefreshRate() {
@@ -498,13 +527,20 @@ class RemoteControlActivity : AppCompatActivity() {
             .collection("devices").document(targetId)
             .collection("webrtc").document(sessionId)
 
+        externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
+        if (externalCallBlocked) {
+            micEnabled = false
+            camEnabled = false
+            hostNeedsVoice = false
+        }
+
+        val wantVoice = !externalCallBlocked && (micEnabled || hostNeedsVoice)
+        ownVoiceActive = wantVoice
+        CallStateGuard.applySpeakerIfVoiceCall(this, wantVoice, externalCallBlocked)
+
         bgmPlayer.muted = !bgmEnabled
         bgmPlayer.start()
-        try {
-            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            @Suppress("DEPRECATION")
-            am.isSpeakerphoneOn = true
-        } catch (_: Exception) {}
+        refreshLiveBars()
 
         val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
         txtHint.visibility = View.VISIBLE
@@ -512,6 +548,7 @@ class RemoteControlActivity : AppCompatActivity() {
         txtStatus.text = "🔄 接続中 ($resLabel ${selFps}fps)..."
 
         val factory = WebRtcCore.factory(this)
+        var createdPc: PeerConnection? = null
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
@@ -520,8 +557,8 @@ class RemoteControlActivity : AppCompatActivity() {
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
                             prevBytes = 0L; prevStatsTime = 0L
-                            statsHandler.removeCallbacks(statsRunnable)
-                            statsHandler.postDelayed(statsRunnable, 1000L)
+                            mainHandler.removeCallbacks(statsRunnable)
+                            mainHandler.postDelayed(statsRunnable, 1000L)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> txtStatus.text = "🟡 再接続中..."
                         PeerConnection.IceConnectionState.FAILED -> txtStatus.text = "🔴 接続失敗（⚙️設定を下げるか🔄）"
@@ -545,7 +582,9 @@ class RemoteControlActivity : AppCompatActivity() {
                 val tr = transceiver ?: return
                 if (tr.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
                     val vt = tr.receiver?.track() as? VideoTrack ?: return
-                    if (tr.mid == "0" || remoteScreenTrack == null) {
+                    val videoTrs = createdPc?.transceivers?.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } ?: emptyList()
+                    val idx = videoTrs.indexOf(tr)
+                    if (idx == 0 || (idx == -1 && remoteScreenTrack == null)) {
                         attachScreenTrack(vt)
                     } else {
                         attachHostCamTrack(vt)
@@ -553,22 +592,49 @@ class RemoteControlActivity : AppCompatActivity() {
                 }
             }
         }) ?: return
+        createdPc = pc
         peerConnection = pc
 
-        // 固定3トランシーバー構成（0:相手画面 / 1:双方向カメラ / 2:双方向通話マイク）
+        // 0: 相手画面 (RECV_ONLY)
         pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
-        val camTr = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
-        viewerCamSender = camTr.sender
-        if (camEnabled) syncViewerCamera()
 
-        val audioTr = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
-        if (hasPerm(Manifest.permission.RECORD_AUDIO)) {
-            val aSrc = factory.createAudioSource(MediaConstraints())
-            val aTrack = factory.createAudioTrack("ld_viewer_mic", aSrc)
-            aTrack.setEnabled(micEnabled)
-            viewerAudioSource = aSrc
-            viewerAudioTrack = aTrack
-            audioTr.sender.setTrack(aTrack, false)
+        // 1: 双方向カメラ（自分カメラONならOffer前にトラックをセットしてSEND_RECV確定）
+        if (!externalCallBlocked && camEnabled) {
+            val camSess = LiveCameraSession()
+            val camTrack = camSess.start(this, camFront)
+            if (camTrack != null) {
+                viewerCamSession = camSess
+                val camTr = pc.addTransceiver(camTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
+                viewerCamSender = camTr.sender
+                try {
+                    val p = camTr.sender.parameters
+                    p.encodings?.forEach { it.maxBitrateBps = 900_000; it.maxFramerate = 24 }
+                    camTr.sender.parameters = p
+                } catch (_: Exception) {}
+            } else {
+                camEnabled = false
+                val camTr = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+                viewerCamSender = camTr.sender
+            }
+        } else {
+            val camTr = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+            viewerCamSender = camTr.sender
+        }
+
+        // 2: 双方向通話マイク（通話ON時のみ開く。OFF時はINACTIVEでBGM高音質＆通話競合ゼロ）
+        if (wantVoice) {
+            if (hasPerm(Manifest.permission.RECORD_AUDIO)) {
+                val aSrc = factory.createAudioSource(MediaConstraints())
+                val aTrack = factory.createAudioTrack("ld_viewer_mic", aSrc)
+                aTrack.setEnabled(micEnabled)
+                viewerAudioSource = aSrc
+                viewerAudioTrack = aTrack
+                pc.addTransceiver(aTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
+            } else {
+                pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+            }
+        } else {
+            pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.INACTIVE))
         }
 
         // 操作用DataChannel
@@ -579,7 +645,7 @@ class RemoteControlActivity : AppCompatActivity() {
             override fun onStateChange() {
                 if (ctrlDc.state() == DataChannel.State.OPEN) {
                     sendControl(JSONObject().put("type", "bgm_pref").put("enabled", bgmEnabled), null, emptyMap())
-                    sendControl(JSONObject().put("type", "viewer_cam").put("enabled", camEnabled), null, emptyMap())
+                    sendControl(JSONObject().put("type", "viewer_cam").put("enabled", camEnabled && viewerCamSession?.videoTrack != null), null, emptyMap())
                 }
             }
             override fun onMessage(buffer: DataChannel.Buffer) {
@@ -595,12 +661,24 @@ class RemoteControlActivity : AppCompatActivity() {
                             hostCamVisible = j.optBoolean("enabled", false)
                             runOnUiThread { refreshLiveBars() }
                         }
+                        "host_mic_off" -> {
+                            hostNeedsVoice = false
+                            if (!micEnabled && ownVoiceActive) {
+                                runOnUiThread { startWebRtcSession() }
+                            }
+                        }
+                        "renegotiate" -> {
+                            val reason = j.optString("reason")
+                            if (reason == "host_mic" && !externalCallBlocked) hostNeedsVoice = true
+                            if (reason == "host_voice_off") hostNeedsVoice = false
+                            runOnUiThread { startWebRtcSession() }
+                        }
                     }
                 } catch (_: Exception) {}
             }
         })
 
-        // BGM内部音声受信用DataChannel（超低遅延・再送なし）
+        // BGM内部音声受信用DataChannel
         val bgmDc = pc.createDataChannel("bgm", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
         bgmChannel = bgmDc
         bgmDc.registerObserver(object : DataChannel.Observer {
@@ -623,7 +701,14 @@ class RemoteControlActivity : AppCompatActivity() {
                     ).addOnSuccessListener {
                         sendFirestoreCommand(
                             "webrtc_join",
-                            mapOf("sessionId" to sessionId, "shortSide" to selShortSide, "fps" to selFps, "priority" to selPriority, "wantBgm" to bgmEnabled)
+                            mapOf(
+                                "sessionId" to sessionId,
+                                "shortSide" to selShortSide,
+                                "fps" to selFps,
+                                "priority" to selPriority,
+                                "wantBgm" to bgmEnabled,
+                                "wantVoice" to wantVoice
+                            )
                         )
                     }
                 }, offer)
@@ -701,13 +786,14 @@ class RemoteControlActivity : AppCompatActivity() {
     }
 
     private fun closeSession() {
-        statsHandler.removeCallbacks(statsRunnable)
+        mainHandler.removeCallbacks(statsRunnable)
         sessionListener?.remove(); sessionListener = null
         hostCandListener?.remove(); hostCandListener = null
         try { remoteScreenTrack?.removeSink(surfaceView) } catch (_: Exception) {}
         try { remoteHostCamTrack?.removeSink(surfaceHostCam) } catch (_: Exception) {}
         remoteScreenTrack = null; remoteHostCamTrack = null
         hostCamVisible = false
+        ownVoiceActive = false
         viewerCamSender = null
         viewerCamSession?.stop(); viewerCamSession = null
         try { viewerAudioTrack?.dispose() } catch (_: Exception) {}
@@ -719,6 +805,7 @@ class RemoteControlActivity : AppCompatActivity() {
         try { peerConnection?.close() } catch (_: Exception) {}
         peerConnection = null
         bgmPlayer.stop()
+        CallStateGuard.applySpeakerIfVoiceCall(this, false, CallStateGuard.isExternalCallActive(this, false))
     }
 
     private fun simpleSdpObserver(onSuccess: () -> Unit) = object : SdpObserver {
@@ -729,6 +816,7 @@ class RemoteControlActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacks(callGuardRunnable)
         closeSession()
         try { surfaceView.release() } catch (_: Exception) {}
         try { surfaceHostCam.release() } catch (_: Exception) {}
