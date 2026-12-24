@@ -28,7 +28,7 @@ getRedirectResult(auth).catch((e) => {
   if (errEl && e?.message) errEl.textContent = "Googleログイン失敗: " + e.message;
 });
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.5.0").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.5.1").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -213,7 +213,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.5.0";
+    $("adminVersionInput").value = d.latestVersion || "1.5.1";
   }, () => {}));
 }
 
@@ -258,13 +258,15 @@ function renderDashboard() {
     pg.innerHTML = `${viewRow}<div><strong>🔐 相手スマホの許可状況</strong></div>`
       + `<div>👆 遠隔タッチ: ${ok(remoteOk)} / 相手許可SW: ${d.hostAllowRemote === false ? "⚪OFF" : "🟢ON"}</div>`
       + `<div>🎤 マイク: ${ok(d.permMic)} / 📷 カメラ: ${ok(d.permCamera)} / 🔊 BGM: ${d.hostBgmEnabled === false ? "⚪OFF" : "🟢ON"}</div>`
-      + `<div>🔔 通知連携: ${ok(d.permNotifListener)} / 📁 全ファイル: ${ok(d.permStorage)}</div>`;
+      + `<div>🔔 通知連携: ${ok(d.permNotifListener)} / 📁 全ファイル: ${ok(d.permStorage)} / 🔕 音量制御: ${ok(d.permDndPolicy)}</div>`;
   }
 
-  if (d.volMediaMax) $("volMediaRange").max = d.volMediaMax;
-  if (d.volMedia !== undefined) { $("volMediaRange").value = d.volMedia; $("volMediaVal").textContent = d.volMedia; }
-  if (d.volRingMax) $("volRingRange").max = d.volRingMax;
-  if (d.volRing !== undefined) { $("volRingRange").value = d.volRing; $("volRingVal").textContent = d.volRing; }
+  const volLocked = Date.now() < (window.__volLockUntil || 0);
+  if (d.volMediaMax && $("volMediaRange")) $("volMediaRange").max = d.volMediaMax;
+  if (!volLocked && d.volMedia !== undefined && $("volMediaRange")) { $("volMediaRange").value = d.volMedia; $("volMediaVal").textContent = d.volMedia; }
+  if (d.volRingMax && $("volRingRange")) $("volRingRange").max = d.volRingMax;
+  if (!volLocked && d.volRing !== undefined && $("volRingRange")) { $("volRingRange").value = d.volRing; $("volRingVal").textContent = d.volRing; }
+  if ($("volErrorText")) $("volErrorText").textContent = d.lastVolumeError ? "⚠️ " + d.lastVolumeError : "";
 
   const lanUrl = d.localIp ? `http://${d.localIp}:${d.serverPort || 8080}/?token=${encodeURIComponent(d.serverToken || "")}` : "";
   $("lanUrlText").textContent = lanUrl || "ローカルIP未取得";
@@ -558,7 +560,7 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.5.0", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.5.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
 
@@ -982,3 +984,34 @@ sendWebRtcControl = (dcObj, fsType, fsPayload) => {
   _origSendCtrl(dcObj, fsType, fsPayload);
 };
 refreshWebCallUi();
+
+// ===== v1.5.1 Web音量操作強化（スライダー干渉防止＆+/-ボタン） =====
+(function setupVolumeControlsV151() {
+  const lockVol = () => { window.__volLockUntil = Date.now() + 2500; };
+  const mr = $("volMediaRange"), rr = $("volRingRange");
+  if (mr) {
+    mr.oninput = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; };
+    mr.onchange = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
+  }
+  if (rr) {
+    rr.oninput = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; };
+    rr.onchange = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; sendCommand("set_volume", { stream: "ring", level: Number(e.target.value) }); };
+  }
+  const stepSend = (stream, delta, rangeEl, valEl) => {
+    lockVol();
+    if (rangeEl) {
+      const cur = Number(rangeEl.value || 0), mx = Number(rangeEl.max || 15);
+      const next = delta === "mute" ? 0 : Math.max(0, Math.min(mx, cur + delta));
+      rangeEl.value = next;
+      if (valEl) valEl.textContent = next;
+      sendCommand("set_volume", { stream, level: next });
+    } else {
+      sendCommand("adjust_volume", { stream, dir: delta === "mute" ? "mute" : (delta > 0 ? "up" : "down") });
+    }
+  };
+  if ($("volMediaDownBtn")) $("volMediaDownBtn").onclick = () => stepSend("media", -1, mr, $("volMediaVal"));
+  if ($("volMediaUpBtn")) $("volMediaUpBtn").onclick = () => stepSend("media", +1, mr, $("volMediaVal"));
+  if ($("volMediaMuteBtn")) $("volMediaMuteBtn").onclick = () => stepSend("media", "mute", mr, $("volMediaVal"));
+  if ($("volRingDownBtn")) $("volRingDownBtn").onclick = () => stepSend("ring", -1, rr, $("volRingVal"));
+  if ($("volRingUpBtn")) $("volRingUpBtn").onclick = () => stepSend("ring", +1, rr, $("volRingVal"));
+})();

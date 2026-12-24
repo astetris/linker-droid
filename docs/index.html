@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.5.0 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.5.1 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -112,7 +112,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.5.0</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.5.1</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -135,7 +135,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.5.0</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.5.1</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -172,7 +172,7 @@
     <section id="tab-dashboard" class="tab-panel">
       <div id="noDeviceNotice" class="card hidden">
         <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.5.0」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+        <p class="muted">Android版「リンカードロイド v1.5.1」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
           <button class="primary mt">📦 最新APKをダウンロード</button>
         </a>
@@ -219,9 +219,19 @@
             <button id="mediaNextBtn">⏭ 次</button>
           </div>
           <label class="mt">メディア音量 (<span id="volMediaVal">0</span>)</label>
-          <input id="volMediaRange" type="range" min="0" max="15" value="5" style="width:100%" />
+          <div class="row">
+            <button id="volMediaDownBtn" class="sm">🔉 -</button>
+            <input id="volMediaRange" type="range" min="0" max="15" value="5" style="flex:1" />
+            <button id="volMediaUpBtn" class="sm">🔊 +</button>
+            <button id="volMediaMuteBtn" class="sm">🔇 0</button>
+          </div>
           <label class="mt">着信音量 (<span id="volRingVal">0</span>)</label>
-          <input id="volRingRange" type="range" min="0" max="7" value="3" style="width:100%" />
+          <div class="row">
+            <button id="volRingDownBtn" class="sm">🔕 -</button>
+            <input id="volRingRange" type="range" min="0" max="7" value="3" style="flex:1" />
+            <button id="volRingUpBtn" class="sm">🔔 +</button>
+          </div>
+          <p id="volErrorText" class="muted mt" style="color:var(--danger)"></p>
         </div>
       </div>
     </section>
@@ -464,6 +474,6 @@
     </section>
   </div>
 </div>
-<script type="module" src="app.js?v=1.5.0&fix=1"></script>
+<script type="module" src="app.js?v=1.5.1"></script>
 </body>
 </html>
