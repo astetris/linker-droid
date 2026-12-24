@@ -20,6 +20,10 @@ class LinkerScreenCapturer(
 
     @Volatile var activeMediaProjection: MediaProjection? = null
         private set
+    @Volatile var capturedFrameCount: Long = 0L
+        private set
+    @Volatile var lastStartError: String? = null
+        private set
 
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var capturerObserver: CapturerObserver? = null
@@ -44,56 +48,71 @@ class LinkerScreenCapturer(
         val observer = capturerObserver ?: return
         if (disposed) return
 
-        val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val mp = mpm.getMediaProjection(Activity.RESULT_OK, projectionData) ?: return
-        activeMediaProjection = mp
-
         val dpi = ctx.resources.displayMetrics.densityDpi
         ThreadUtils.invokeAtFrontUninterruptibly(helper.handler) {
-            mp.registerCallback(object : MediaProjection.Callback() {
-                override fun onStop() {
-                    onProjectionStopped()
+            try {
+                val mpm = ctx.getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                val mp = mpm.getMediaProjection(Activity.RESULT_OK, projectionData)
+                if (mp == null) {
+                    lastStartError = "MediaProjection取得失敗(null)"
+                    observer.onCapturerStarted(false)
+                    return@invokeAtFrontUninterruptibly
                 }
-            }, helper.handler)
+                activeMediaProjection = mp
+                mp.registerCallback(object : MediaProjection.Callback() {
+                    override fun onStop() {
+                        onProjectionStopped()
+                    }
+                }, helper.handler)
 
-            helper.setTextureSize(width, height)
-            val surf = Surface(helper.surfaceTexture)
-            outputSurface = surf
-            virtualDisplay = mp.createVirtualDisplay(
-                "LinkerDroidScreen",
-                width,
-                height,
-                dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                surf,
-                null,
-                helper.handler
-            )
-            observer.onCapturerStarted(true)
-            helper.startListening { frame -> observer.onFrameCaptured(frame) }
+                helper.setTextureSize(width, height)
+                val surf = Surface(helper.surfaceTexture)
+                outputSurface = surf
+
+                // ScreenCapturerAndroidと同一フラグで作成
+                val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_PUBLIC or DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
+                virtualDisplay = mp.createVirtualDisplay(
+                    "WebRTC_ScreenCapture",
+                    width,
+                    height,
+                    dpi,
+                    flags,
+                    surf,
+                    null,
+                    null
+                )
+                capturedFrameCount = 0L
+                lastStartError = null
+                observer.onCapturerStarted(true)
+                helper.startListening { frame ->
+                    capturedFrameCount += 1L
+                    observer.onFrameCaptured(frame)
+                }
+            } catch (t: Throwable) {
+                lastStartError = t.message ?: t.javaClass.simpleName
+                try { observer.onCapturerStarted(false) } catch (_: Throwable) {}
+            }
         }
     }
 
     override fun stopCapture() {
-        val helper = surfaceHelper
-        if (helper != null) {
-            try {
-                ThreadUtils.invokeAtFrontUninterruptibly(helper.handler) {
-                    try { helper.stopListening() } catch (_: Exception) {}
-                    try { capturerObserver?.onCapturerStopped() } catch (_: Exception) {}
-                    try { virtualDisplay?.release() } catch (_: Exception) {}
-                    try { outputSurface?.release() } catch (_: Exception) {}
-                    try { activeMediaProjection?.stop() } catch (_: Exception) {}
-                    virtualDisplay = null
-                    outputSurface = null
-                    activeMediaProjection = null
-                }
-            } catch (_: Exception) {}
-        }
+        val helper = surfaceHelper ?: return
+        try {
+            ThreadUtils.invokeAtFrontUninterruptibly(helper.handler) {
+                try { helper.stopListening() } catch (_: Throwable) {}
+                try { capturerObserver?.onCapturerStopped() } catch (_: Throwable) {}
+                try { virtualDisplay?.release() } catch (_: Throwable) {}
+                try { outputSurface?.release() } catch (_: Throwable) {}
+                try { activeMediaProjection?.stop() } catch (_: Throwable) {}
+                virtualDisplay = null
+                outputSurface = null
+                activeMediaProjection = null
+            }
+        } catch (_: Throwable) {}
     }
 
     override fun changeCaptureFormat(width: Int, height: Int, framerate: Int) {
-        // Android 14+ フリーズ防止のため VirtualDisplay 再生成は行わず adaptOutputFormat 側で制御
+        // Android 14〜16フリーズ防止のためVirtualDisplay再生成はせずadaptOutputFormatに委譲
     }
 
     override fun dispose() {

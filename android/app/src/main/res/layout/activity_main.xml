@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
-            android:text="LinkerDroid v1.4.2 クラッシュ修正・軽量安定版"
+            android:text="LinkerDroid v1.4.3 映像パイプライン修正版"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 

@@ -252,7 +252,7 @@ class RemoteControlActivity : AppCompatActivity() {
             override fun onFirstFrameRendered() {
                 runOnUiThread {
                     txtHint.visibility = View.GONE
-                    txtStatus.text = "🟢 映像受信開始..."
+                    txtStatus.text = "🟢 映像受信開始！"
                     updateSurfaceLayout()
                 }
             }
@@ -449,6 +449,14 @@ class RemoteControlActivity : AppCompatActivity() {
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
     private fun isControlActive() = !viewOnlyMode && hostAllowsRemote
 
+    private fun showStep(status: String, hint: String) {
+        runOnUiThread {
+            txtStatus.text = status
+            txtHint.visibility = View.VISIBLE
+            txtHint.text = hint
+        }
+    }
+
     private fun updateSurfaceLayout() {
         val cw = screenContainer.width; val ch = screenContainer.height
         if (cw <= 0 || ch <= 0 || videoW <= 0 || videoH <= 0) return
@@ -529,9 +537,20 @@ class RemoteControlActivity : AppCompatActivity() {
         try {
             startWebRtcSessionInternal()
         } catch (t: Throwable) {
-            txtHint.visibility = View.VISIBLE
-            txtHint.text = "接続初期化エラー: ${t.message}"
-            txtStatus.text = "🔴 接続エラー"
+            showStep("🔴 接続エラー", "初期化エラー: ${t.message}")
+        }
+    }
+
+    private fun routeRemoteVideoTrack(vt: VideoTrack, streamId: String? = null) {
+        val tid = try { vt.id() } catch (_: Throwable) { "" }
+        runOnUiThread {
+            if (streamId == "ld_hcam" || tid.startsWith("ld_cam_")) {
+                attachHostCamTrack(vt)
+            } else if (streamId == "ld_stream" || tid.startsWith("ld_screen") || remoteScreenTrack == null) {
+                attachScreenTrack(vt)
+            } else {
+                attachHostCamTrack(vt)
+            }
         }
     }
 
@@ -558,9 +577,7 @@ class RemoteControlActivity : AppCompatActivity() {
         refreshLiveBars()
 
         val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
-        txtHint.visibility = View.VISIBLE
-        txtHint.text = "接続中（$resLabel / ${selFps}fps）...\n相手スマホで「🖥️ 画面共有ON」にしてください"
-        txtStatus.text = "🔄 接続中 ($resLabel ${selFps}fps)..."
+        showStep("🔄 ①接続準備 ($resLabel ${selFps}fps)", "① Offerを作成して相手スマホへ送信中...\n相手スマホで「🖥️ 画面共有ON」にしてください")
 
         val factory = WebRtcCore.factory(this)
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
@@ -568,14 +585,18 @@ class RemoteControlActivity : AppCompatActivity() {
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
                 runOnUiThread {
                     when (s) {
+                        PeerConnection.IceConnectionState.CHECKING -> {
+                            txtStatus.text = "🔄 ③P2P経路を探索中..."
+                        }
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
+                            txtStatus.text = "🟢 ④P2P直結・映像待機中..."
                             prevBytes = 0L; prevStatsTime = 0L
                             mainHandler.removeCallbacks(statsRunnable)
                             mainHandler.postDelayed(statsRunnable, 1000L)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> txtStatus.text = "🟡 再接続中..."
-                        PeerConnection.IceConnectionState.FAILED -> txtStatus.text = "🔴 接続失敗（⚙️設定を下げるか🔄）"
+                        PeerConnection.IceConnectionState.FAILED -> showStep("🔴 P2P接続失敗", "P2P通信が成立しませんでした。\n同じWi-Fiか確認し、右上の🔄を押してください。")
                         else -> {}
                     }
                 }
@@ -587,43 +608,42 @@ class RemoteControlActivity : AppCompatActivity() {
                 sessionRef.collection("viewerCandidates").add(mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp))
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
-            override fun onAddStream(s: MediaStream?) {}
+            override fun onAddStream(s: MediaStream?) {
+                s?.videoTracks?.firstOrNull()?.let { routeRemoteVideoTrack(it, s.id) }
+            }
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {}
             override fun onRenegotiationNeeded() {}
-            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {}
+            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {
+                (r?.track() as? VideoTrack)?.let { routeRemoteVideoTrack(it, ms?.firstOrNull()?.id) }
+            }
             override fun onTrack(transceiver: RtpTransceiver?) {
                 try {
-                    val tr = transceiver ?: return
-                    if (tr.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
-                        val vt = tr.receiver?.track() as? VideoTrack ?: return
-                        val mid = try { tr.mid } catch (_: Throwable) { null }
-                        runOnUiThread {
-                            if (mid == "0" || remoteScreenTrack == null) attachScreenTrack(vt)
-                            else attachHostCamTrack(vt)
-                        }
-                    }
+                    val vt = transceiver?.receiver?.track() as? VideoTrack ?: return
+                    routeRemoteVideoTrack(vt, null)
                 } catch (_: Throwable) {}
             }
-        }) ?: return
+        }) ?: run {
+            showStep("🔴 初期化失敗", "PeerConnectionの作成に失敗しました")
+            return
+        }
         peerConnection = pc
 
-        // 0: 相手画面（常に1本目）
+        // 0: 相手画面 (RECV_ONLY)
         pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
 
-        // 1: 双方向カメラ（どちらかカメラONのときだけ追加）
+        // 1: 双方向カメラ（必要な時だけ追加）
         if (wantCam) {
             if (camEnabled) {
                 val camSess = LiveCameraSession()
                 val camTrack = camSess.start(this, camFront)
                 if (camTrack != null) {
                     viewerCamSession = camSess
-                    val camTr = pc.addTransceiver(camTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
-                    viewerCamSender = camTr.sender
+                    viewerCamSender = pc.addTrack(camTrack, listOf("ld_vcam"))
                     try {
-                        val p = camTr.sender.parameters
-                        p.encodings?.forEach { it.maxBitrateBps = 900_000; it.maxFramerate = 24 }
-                        camTr.sender.parameters = p
+                        val p = viewerCamSender?.parameters
+                        p?.encodings?.forEach { it.maxBitrateBps = 900_000; it.maxFramerate = 24 }
+                        if (p != null) viewerCamSender?.parameters = p
                     } catch (_: Throwable) {}
                 } else {
                     camEnabled = false
@@ -634,7 +654,7 @@ class RemoteControlActivity : AppCompatActivity() {
             }
         }
 
-        // 2: 双方向通話マイク（どちらかマイクONのときだけ追加。OFF時は一切張らないので高音質＆安全）
+        // 2: 双方向通話マイク（必要な時だけ追加）
         if (wantVoice) {
             if (micEnabled && hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 val aSrc = factory.createAudioSource(MediaConstraints())
@@ -642,7 +662,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 aTrack.setEnabled(true)
                 viewerAudioSource = aSrc
                 viewerAudioTrack = aTrack
-                pc.addTransceiver(aTrack, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV))
+                pc.addTrack(aTrack, listOf("ld_vaudio"))
             } else {
                 pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
             }
@@ -705,50 +725,68 @@ class RemoteControlActivity : AppCompatActivity() {
             }
         })
 
-        pc.createOffer(object : SdpObserver {
-            override fun onCreateSuccess(offer: SessionDescription?) {
-                offer ?: return
-                pc.setLocalDescription(simpleSdpObserver {
-                    sessionRef.set(
-                        mapOf("offer" to mapOf("type" to offer.type.canonicalForm(), "sdp" to offer.description), "status" to "offering", "createdAt" to FieldValue.serverTimestamp())
-                    ).addOnSuccessListener {
-                        sendFirestoreCommand(
-                            "webrtc_join",
-                            mapOf(
-                                "sessionId" to sessionId,
-                                "shortSide" to selShortSide,
-                                "fps" to selFps,
-                                "priority" to selPriority,
-                                "wantBgm" to bgmEnabled,
-                                "wantVoice" to wantVoice
-                            )
-                        )
-                    }
-                }, offer)
-            }
-            override fun onSetSuccess() {}
-            override fun onCreateFailure(e: String?) {}
-            override fun onSetFailure(e: String?) {}
-        }, MediaConstraints())
+        pc.createOffer(
+            sdpObserver(
+                onCreateOk = { offer ->
+                    pc.setLocalDescription(
+                        sdpObserver(
+                            onSetOk = {
+                                sessionRef.set(
+                                    mapOf("offer" to mapOf("type" to offer.type.canonicalForm(), "sdp" to offer.description), "status" to "offering", "createdAt" to FieldValue.serverTimestamp())
+                                ).addOnSuccessListener {
+                                    showStep("🔄 ②相手スマホの応答待ち...", "② 相手スマホへ接続要求を送信しました。\n応答を待っています...")
+                                    sendFirestoreCommand(
+                                        "webrtc_join",
+                                        mapOf(
+                                            "sessionId" to sessionId,
+                                            "shortSide" to selShortSide,
+                                            "fps" to selFps,
+                                            "priority" to selPriority,
+                                            "wantBgm" to bgmEnabled,
+                                            "wantVoice" to wantVoice
+                                        )
+                                    )
+                                }.addOnFailureListener { e ->
+                                    showStep("🔴 Firestore送信失敗", "Firestore書き込み失敗: ${e.message}")
+                                }
+                            },
+                            onFail = { err -> showStep("🔴 Offer適用失敗", "setLocalDescription失敗: $err") }
+                        ),
+                        offer
+                    )
+                },
+                onFail = { err -> showStep("🔴 Offer作成失敗", "createOffer失敗: $err") }
+            ),
+            MediaConstraints()
+        )
 
         var answerApplied = false
         sessionListener = sessionRef.addSnapshotListener { snap, _ ->
             if (snap == null || !snap.exists()) return@addSnapshotListener
-            if (snap.getString("status") == "screen_share_off") {
-                runOnUiThread {
-                    txtHint.visibility = View.VISIBLE
-                    txtHint.text = "相手スマホの画面共有がOFFです。\n相手スマホで「🖥️ 画面共有ON」を押してから右上の 🔄 をタップしてください。"
-                    txtStatus.text = "⚪ 相手の画面共有がOFF"
-                }
+            val st = snap.getString("status")
+            if (st == "screen_share_off") {
+                val err = snap.getString("error")
+                val detail = if (!err.isNullOrBlank()) "\n(理由: $err)" else ""
+                showStep("⚪ 相手の画面共有がOFF", "相手スマホの画面共有がOFFです$detail\n相手スマホで「🖥️ 画面共有ON」を押してから右上の 🔄 をタップしてください。")
+                return@addSnapshotListener
+            }
+            if (st == "error") {
+                val err = snap.getString("error") ?: "不明なエラー"
+                showStep("🔴 相手スマホ側エラー", "相手スマホでエラーが発生しました:\n$err")
                 return@addSnapshotListener
             }
             if (!answerApplied) {
                 @Suppress("UNCHECKED_CAST")
                 val ansSdp = (snap.get("answer") as? Map<String, Any>)?.get("sdp") as? String ?: return@addSnapshotListener
                 answerApplied = true
-                try {
-                    pc.setRemoteDescription(simpleSdpObserver {}, SessionDescription(SessionDescription.Type.ANSWER, ansSdp))
-                } catch (_: Throwable) {}
+                val hf = snap.getLong("hostFrames") ?: -1L
+                showStep("🔄 ③Answer受信・P2P接続中", "③ 相手スマホ応答あり (hostFrames=$hf)\n映像ストリームを待っています...")
+                pc.setRemoteDescription(
+                    sdpObserver(
+                        onFail = { err -> showStep("🔴 Answer適用失敗", "setRemoteDescription失敗:\n$err") }
+                    ),
+                    SessionDescription(SessionDescription.Type.ANSWER, ansSdp)
+                )
             }
         }
 
@@ -824,11 +862,15 @@ class RemoteControlActivity : AppCompatActivity() {
         CallStateGuard.applySpeakerIfVoiceCall(this, false, CallStateGuard.isExternalCallActive(this, false))
     }
 
-    private fun simpleSdpObserver(onSuccess: () -> Unit) = object : SdpObserver {
-        override fun onCreateSuccess(p0: SessionDescription?) {}
-        override fun onSetSuccess() { onSuccess() }
-        override fun onCreateFailure(p0: String?) {}
-        override fun onSetFailure(p0: String?) {}
+    private fun sdpObserver(
+        onCreateOk: (SessionDescription) -> Unit = {},
+        onSetOk: () -> Unit = {},
+        onFail: (String) -> Unit = {}
+    ) = object : SdpObserver {
+        override fun onCreateSuccess(p0: SessionDescription?) { if (p0 != null) onCreateOk(p0) }
+        override fun onSetSuccess() { onSetOk() }
+        override fun onCreateFailure(p0: String?) { onFail(p0 ?: "create failed") }
+        override fun onSetFailure(p0: String?) { onFail(p0 ?: "set failed") }
     }
 
     override fun onDestroy() {

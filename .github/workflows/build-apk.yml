@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.4.2.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.4.3.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.4.2.apk
+          path: LinkerDroid-v1.4.3.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.2
-          name: LinkerDroid v1.4.2 (画面共有クラッシュ修正・エラー自動記録)
-          body: リンカードロイド v1.4.2（BGMスレッド競合クラッシュ修正・通常時のWebRTC回線軽量化・onTrack再入廃止・エラーログ自動記録ダイアログ搭載）
-          files: LinkerDroid-v1.4.2.apk
+          tag_name: v1.4.3
+          name: LinkerDroid v1.4.3 (映像表示修正・ステップ可視化)
+          body: リンカードロイド v1.4.3（v1.3.4実績のpc.addTrack事前登録方式＆VirtualDisplay設定へ復元・受信経路全対応・接続ステップ表示追加）
+          files: LinkerDroid-v1.4.3.apk
