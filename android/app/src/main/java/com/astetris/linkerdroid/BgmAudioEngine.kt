@@ -17,7 +17,7 @@ import java.nio.ByteBuffer
 
 object BgmAudioConstants {
     const val SAMPLE_RATE = 32000
-    const val CHUNK_BYTES = 1280 // 20ms @ 32kHz Mono 16-bit PCM
+    const val CHUNK_BYTES = 1280
 }
 
 class SystemAudioSender {
@@ -73,42 +73,42 @@ class SystemAudioSender {
             worker = Thread({
                 val buf = ByteArray(BgmAudioConstants.CHUNK_BYTES)
                 while (running) {
-                    val read = try { rec.read(buf, 0, buf.size) } catch (_: Exception) { -1 }
-                    if (read <= 0) continue
-                    if (!shouldSend()) continue
-                    val dc = channelProvider() ?: continue
-                    if (dc.state() != DataChannel.State.OPEN) continue
-                    if (dc.bufferedAmount() > 32768L) continue // 遅延溜まり防止
-
-                    // 完全無音パケットは送らない（省通信＆省電力）
-                    var hasSound = false
-                    var i = 0
-                    while (i < read - 1) {
-                        if (buf[i].toInt() != 0 || buf[i + 1].toInt() != 0) {
-                            hasSound = true
-                            break
-                        }
-                        i += 8
-                    }
-                    if (!hasSound) continue
-
-                    val payload = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
                     try {
+                        val read = rec.read(buf, 0, buf.size)
+                        if (read <= 0 || !shouldSend()) continue
+                        val dc = channelProvider() ?: continue
+                        if (dc.state() != DataChannel.State.OPEN) continue
+                        if (dc.bufferedAmount() > 32768L) continue
+
+                        var hasSound = false
+                        var i = 0
+                        while (i < read - 1) {
+                            if (buf[i].toInt() != 0 || buf[i + 1].toInt() != 0) {
+                                hasSound = true
+                                break
+                            }
+                            i += 8
+                        }
+                        if (!hasSound) continue
+
+                        val payload = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
                         dc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
-                    } catch (_: Exception) {}
+                    } catch (_: Throwable) {
+                        // DataChannel破棄タイミングの競合や一時エラーを安全に吸収
+                    }
                 }
             }, "LinkerBgmCap").apply { start() }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             stop()
         }
     }
 
     fun stop() {
         running = false
-        try { recorder?.stop() } catch (_: Exception) {}
-        try { recorder?.release() } catch (_: Exception) {}
+        try { recorder?.stop() } catch (_: Throwable) {}
+        try { recorder?.release() } catch (_: Throwable) {}
         recorder = null
-        try { worker?.join(300) } catch (_: Exception) {}
+        try { worker?.join(300) } catch (_: Throwable) {}
         worker = null
     }
 }
@@ -148,7 +148,7 @@ class BgmAudioPlayer {
 
             t.play()
             track = t
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             stop()
         }
     }
@@ -158,13 +158,13 @@ class BgmAudioPlayer {
         val t = track ?: return
         try {
             t.write(pcmBytes, 0, pcmBytes.size, AudioTrack.WRITE_NON_BLOCKING)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     @Synchronized
     fun stop() {
-        try { track?.stop() } catch (_: Exception) {}
-        try { track?.release() } catch (_: Exception) {}
+        try { track?.stop() } catch (_: Throwable) {}
+        try { track?.release() } catch (_: Throwable) {}
         track = null
     }
 }

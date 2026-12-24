@@ -2,6 +2,7 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -282,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         }
         syncHostSwitches()
         refreshUi()
+        showLastCrashIfAny()
     }
 
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
@@ -378,7 +380,7 @@ class MainActivity : AppCompatActivity() {
                     localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
                     serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
                     screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
-                    appVersion = d.getString("appVersion") ?: "1.4.1"
+                    appVersion = d.getString("appVersion") ?: "1.4.2"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -428,12 +430,31 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.1" } catch (_: Exception) { "1.4.1" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.2" } catch (_: Exception) { "1.4.2" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
                 .setNegativeButton("あとで", null).show()
         }
+    }
+
+
+    private fun showLastCrashIfAny() {
+        val sp = getSharedPreferences("linkerdroid_crash", MODE_PRIVATE)
+        val log = sp.getString("last_crash", null) ?: return
+        AlertDialog.Builder(this)
+            .setTitle("⚠️ 前回の停止エラー記録")
+            .setMessage(log.take(1500))
+            .setPositiveButton("コピーして閉じる") { _, _ ->
+                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .setPrimaryClip(ClipData.newPlainText("LinkerDroidCrash", log))
+                sp.edit().remove("last_crash").apply()
+                toast("エラーログをコピーしました！")
+            }
+            .setNegativeButton("閉じる") { _, _ ->
+                sp.edit().remove("last_crash").apply()
+            }
+            .show()
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()

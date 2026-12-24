@@ -58,7 +58,7 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.1" } catch (_: Exception) { "1.4.1" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.2" } catch (_: Exception) { "1.4.2" }
 
         return hashMapOf(
             "name" to "${Build.MANUFACTURER} ${Build.MODEL}",

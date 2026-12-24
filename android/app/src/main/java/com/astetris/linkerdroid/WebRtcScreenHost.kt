@@ -94,9 +94,9 @@ object WebRtcScreenHost {
             rtcExecutor.execute {
                 val hadVoice = ownVoiceActive
                 ownVoiceActive = false
-                try { camSender?.setTrack(null, false) } catch (_: Exception) {}
+                try { camSender?.setTrack(null, false) } catch (_: Throwable) {}
                 hostCamSession?.stop(); hostCamSession = null
-                try { hostAudioTrack?.setEnabled(false) } catch (_: Exception) {}
+                try { hostAudioTrack?.setEnabled(false) } catch (_: Throwable) {}
                 sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", false))
                 if (hadVoice) {
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_voice_off"))
@@ -157,7 +157,7 @@ object WebRtcScreenHost {
             }
             screenCap.initialize(helper, ctx, source.capturerObserver)
             screenCap.startCapture(baseW, baseH, 60)
-            try { source.adaptOutputFormat(initW, initH, 60) } catch (_: Exception) {}
+            try { source.adaptOutputFormat(initW, initH, 60) } catch (_: Throwable) {}
 
             val track = factory.createVideoTrack("ld_screen_v1", source)
             track.setEnabled(true)
@@ -178,15 +178,13 @@ object WebRtcScreenHost {
                 }
             }
             true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             stopCaptureInternal()
             false
         }
     }
 
-    fun setHostBgm(enabled: Boolean) {
-        hostBgmEnabled = enabled
-    }
+    fun setHostBgm(enabled: Boolean) { hostBgmEnabled = enabled }
 
     fun setHostAllowRemote(enabled: Boolean) {
         hostAllowRemoteControl = enabled
@@ -206,10 +204,8 @@ object WebRtcScreenHost {
                 if (enabled && !ownVoiceActive) {
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
                 } else {
-                    hostAudioTrack?.setEnabled(enabled)
-                    if (!enabled) {
-                        sendControlToViewer(JSONObject().put("type", "host_mic_off"))
-                    }
+                    try { hostAudioTrack?.setEnabled(enabled) } catch (_: Throwable) {}
+                    if (!enabled) sendControlToViewer(JSONObject().put("type", "host_mic_off"))
                 }
             }
         }
@@ -227,10 +223,9 @@ object WebRtcScreenHost {
         rtcExecutor.execute {
             if (peerConnection != null) {
                 if (enabled) {
-                    // SDPのsendrecv確定のためビューワーへ再ネゴシエーションを通知
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
                 } else {
-                    try { camSender?.setTrack(null, false) } catch (_: Exception) {}
+                    try { camSender?.setTrack(null, false) } catch (_: Throwable) {}
                     hostCamSession?.stop(); hostCamSession = null
                     sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", false))
                 }
@@ -251,7 +246,7 @@ object WebRtcScreenHost {
             val p = sender.parameters
             p.encodings?.forEach { enc -> enc.maxBitrateBps = 900_000; enc.maxFramerate = 24 }
             sender.parameters = p
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun calcCaptureSize(maxShortSide: Int): Pair<Int, Int> {
@@ -286,7 +281,7 @@ object WebRtcScreenHost {
         else computeSafeBitrateBps(safeShort, safeFps, priority)
 
         val (w, h) = calcCaptureSize(safeShort)
-        try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Exception) {}
+        try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Throwable) {}
         applyScreenBitrateToSender()
     }
 
@@ -302,7 +297,7 @@ object WebRtcScreenHost {
                 enc.scaleResolutionDownBy = 1.0
             }
             sender.parameters = params
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun injectFirstVideoBitrateSdp(sdp: String, maxKbps: Int): String {
@@ -337,205 +332,248 @@ object WebRtcScreenHost {
         val ctx = context.applicationContext
         appCtx = ctx
         rtcExecutor.execute {
-            val sessionRef = db.collection("users").document(uid)
-                .collection("devices").document(deviceId)
-                .collection("webrtc").document(sessionId)
+            try {
+                handleViewerJoinInternal(ctx, uid, deviceId, sessionId, shortSide, fps, priority, bitrateKbps, wantBgm, wantVoice)
+            } catch (_: Throwable) {}
+        }
+    }
 
-            val track = videoTrack
-            if (!isCapturing || track == null) {
-                sessionRef.set(mapOf("status" to "screen_share_off"), SetOptions.merge())
-                return@execute
-            }
+    private fun handleViewerJoinInternal(
+        ctx: Context,
+        uid: String,
+        deviceId: String,
+        sessionId: String,
+        shortSide: Int,
+        fps: Int,
+        priority: String,
+        bitrateKbps: Int,
+        wantBgm: Boolean,
+        wantVoice: Boolean
+    ) {
+        val sessionRef = db.collection("users").document(uid)
+            .collection("devices").document(deviceId)
+            .collection("webrtc").document(sessionId)
 
-            closePeerOnlyInternal()
-            viewerWantsBgm = wantBgm
-            applyStreamConfigInternal(shortSide, fps, priority, bitrateKbps)
+        val track = videoTrack
+        if (!isCapturing || track == null) {
+            sessionRef.set(mapOf("status" to "screen_share_off"), SetOptions.merge())
+            return
+        }
 
-            val extCall = CallStateGuard.isExternalCallActive(ctx, false)
-            externalCallBlocked = extCall
-            if (extCall) {
-                hostMicEnabled = false
-                hostCamEnabled = false
-            }
+        closePeerOnlyInternal()
+        viewerWantsBgm = wantBgm
+        applyStreamConfigInternal(shortSide, fps, priority, bitrateKbps)
 
-            val enableVoice = !extCall && (wantVoice || hostMicEnabled)
-            ownVoiceActive = enableVoice
-            CallStateGuard.applySpeakerIfVoiceCall(ctx, enableVoice, extCall)
+        val extCall = CallStateGuard.isExternalCallActive(ctx, false)
+        externalCallBlocked = extCall
+        if (extCall) {
+            hostMicEnabled = false
+            hostCamEnabled = false
+        }
 
-            val factory = WebRtcCore.factory(ctx)
-            var createdPc: PeerConnection? = null
+        val factory = WebRtcCore.factory(ctx)
+        var createdPc: PeerConnection? = null
 
-            val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
-                override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
-                override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
-                    if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
-                        rtcExecutor.execute { if (peerConnection === createdPc) applyScreenBitrateToSender() }
-                    } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
-                        rtcExecutor.execute { if (peerConnection === createdPc) closePeerOnlyInternal() }
-                    }
+        val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
+            override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
+            override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
+                if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
+                    rtcExecutor.execute { if (peerConnection === createdPc) applyScreenBitrateToSender() }
+                } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
+                    rtcExecutor.execute { if (peerConnection === createdPc) closePeerOnlyInternal() }
                 }
-                override fun onIceConnectionReceivingChange(b: Boolean) {}
-                override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
-                override fun onIceCandidate(c: IceCandidate?) {
-                    c ?: return
-                    sessionRef.collection("hostCandidates").add(
-                        mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
-                    )
-                }
-                override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
-                override fun onAddStream(s: MediaStream?) {}
-                override fun onRemoveStream(s: MediaStream?) {}
-                override fun onDataChannel(dc: DataChannel?) {
-                    dc ?: return
-                    rtcExecutor.execute {
-                        if (peerConnection !== createdPc) return@execute
-                        when (dc.label()) {
-                            "bgm" -> bgmChannel = dc
-                            else -> {
-                                controlChannel = dc
-                                dc.registerObserver(object : DataChannel.Observer {
-                                    override fun onBufferedAmountChange(prev: Long) {}
-                                    override fun onStateChange() {
+            }
+            override fun onIceConnectionReceivingChange(b: Boolean) {}
+            override fun onIceGatheringChange(s: PeerConnection.IceGatheringState?) {}
+            override fun onIceCandidate(c: IceCandidate?) {
+                c ?: return
+                sessionRef.collection("hostCandidates").add(
+                    mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
+                )
+            }
+            override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
+            override fun onAddStream(s: MediaStream?) {}
+            override fun onRemoveStream(s: MediaStream?) {}
+            override fun onDataChannel(dc: DataChannel?) {
+                dc ?: return
+                rtcExecutor.execute {
+                    if (peerConnection !== createdPc) return@execute
+                    when (dc.label()) {
+                        "bgm" -> bgmChannel = dc
+                        else -> {
+                            controlChannel = dc
+                            dc.registerObserver(object : DataChannel.Observer {
+                                override fun onBufferedAmountChange(prev: Long) {}
+                                override fun onStateChange() {
+                                    try {
                                         if (dc.state() == DataChannel.State.OPEN) {
                                             sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", hostAllowRemoteControl))
-                                            sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamEnabled && hostCamSession?.videoTrack != null))
+                                            if (!externalCallBlocked && hostCamEnabled && camSender == null) {
+                                                sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
+                                            } else {
+                                                sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamEnabled && hostCamSession?.videoTrack != null))
+                                            }
+                                            if (!externalCallBlocked && hostMicEnabled && !ownVoiceActive) {
+                                                sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
+                                            }
                                         }
-                                    }
-                                    override fun onMessage(buffer: DataChannel.Buffer) {
+                                    } catch (_: Throwable) {}
+                                }
+                                override fun onMessage(buffer: DataChannel.Buffer) {
+                                    try {
                                         val bytes = ByteArray(buffer.data.remaining())
                                         buffer.data.get(bytes)
                                         handleControlJson(ctx, String(bytes, Charsets.UTF_8))
-                                    }
-                                })
-                            }
+                                    } catch (_: Throwable) {}
+                                }
+                            })
                         }
                     }
                 }
-                override fun onRenegotiationNeeded() {}
-                override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {}
-                override fun onTrack(transceiver: RtpTransceiver?) {
+            }
+            override fun onRenegotiationNeeded() {}
+            override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {}
+            override fun onTrack(transceiver: RtpTransceiver?) {
+                try {
                     val tr = transceiver ?: return
                     if (tr.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
                         val vt = tr.receiver?.track() as? VideoTrack ?: return
                         remoteViewerCamTrack = vt
                         onHostUiUpdate?.invoke()
                     }
-                }
-            }) ?: return@execute
+                } catch (_: Throwable) {}
+            }
+        }) ?: return
 
-            createdPc = pc
-            peerConnection = pc
+        createdPc = pc
+        peerConnection = pc
 
-            sessionRef.get().addOnSuccessListener { snap ->
-                @Suppress("UNCHECKED_CAST")
-                val offerSdp = (snap.get("offer") as? Map<String, Any>)?.get("sdp") as? String ?: return@addOnSuccessListener
+        sessionRef.get().addOnSuccessListener { snap ->
+            @Suppress("UNCHECKED_CAST")
+            val offerSdp = (snap.get("offer") as? Map<String, Any>)?.get("sdp") as? String ?: return@addOnSuccessListener
 
-                rtcExecutor.execute {
+            rtcExecutor.execute {
+                try {
                     if (peerConnection !== createdPc) return@execute
                     pc.setRemoteDescription(simpleSdpObserver {
                         rtcExecutor.execute {
-                            if (peerConnection !== createdPc) return@execute
-                            val videoTrs = pc.transceivers.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
-                            val audioTrs = pc.transceivers.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
+                            try {
+                                if (peerConnection !== createdPc) return@execute
+                                val videoTrs = pc.transceivers.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO }
+                                val audioTrs = pc.transceivers.filter { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_AUDIO }
 
-                            // 0番目ビデオ：ホスト画面共有
-                            videoTrs.getOrNull(0)?.also { tr ->
-                                tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
-                                tr.sender.setTrack(track, false)
-                                screenSender = tr.sender
-                            }
-                            // 1番目ビデオ：双方向カメラ（ON時のみSEND_RECVでカメラを確実に送信）
-                            videoTrs.getOrNull(1)?.also { tr ->
-                                camSender = tr.sender
-                                if (!extCall && hostCamEnabled) {
-                                    val camSess = LiveCameraSession()
-                                    val camTrack = camSess.start(ctx, hostCamFront)
-                                    if (camTrack != null) {
-                                        hostCamSession = camSess
-                                        tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                                        tr.sender.setTrack(camTrack, false)
-                                        applyCameraBitrate(tr.sender)
+                                // 0番目ビデオ：ホスト画面共有（常に存在）
+                                videoTrs.getOrNull(0)?.also { tr ->
+                                    tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_ONLY)
+                                    tr.sender.setTrack(track, false)
+                                    screenSender = tr.sender
+                                }
+
+                                // 1番目ビデオ：カメラ回線（カメラON時のみOfferに含まれる）
+                                videoTrs.getOrNull(1)?.also { tr ->
+                                    camSender = tr.sender
+                                    if (!extCall && hostCamEnabled) {
+                                        val camSess = LiveCameraSession()
+                                        val camTrack = camSess.start(ctx, hostCamFront)
+                                        if (camTrack != null) {
+                                            hostCamSession = camSess
+                                            tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                                            tr.sender.setTrack(camTrack, false)
+                                            applyCameraBitrate(tr.sender)
+                                        } else {
+                                            hostCamEnabled = false
+                                            tr.setDirection(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
+                                        }
                                     } else {
-                                        hostCamEnabled = false
                                         tr.setDirection(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
                                     }
-                                } else {
-                                    tr.setDirection(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)
                                 }
-                            }
-                            // 0番目オーディオ：通話ON時のみ開く（OFF時はINACTIVEでBGM高音質＆通話競合ゼロ）
-                            audioTrs.getOrNull(0)?.also { tr ->
-                                if (enableVoice) {
-                                    tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
-                                    if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                                        val src = factory.createAudioSource(MediaConstraints())
-                                        val aTrack = factory.createAudioTrack("ld_host_mic", src)
-                                        aTrack.setEnabled(hostMicEnabled)
-                                        hostAudioSource = src
-                                        hostAudioTrack = aTrack
-                                        tr.sender.setTrack(aTrack, false)
-                                        Unit
-                                    }
-                                } else {
-                                    tr.setDirection(RtpTransceiver.RtpTransceiverDirection.INACTIVE)
-                                }
-                            }
-                            applyScreenBitrateToSender()
-                            onHostUiUpdate?.invoke()
 
-                            pc.createAnswer(object : SdpObserver {
-                                override fun onCreateSuccess(ans: SessionDescription?) {
-                                    ans ?: return
-                                    rtcExecutor.execute {
-                                        if (peerConnection !== createdPc) return@execute
-                                        val boostedAns = SessionDescription(ans.type, injectFirstVideoBitrateSdp(ans.description, curMaxBitrateBps / 1000))
-                                        pc.setLocalDescription(simpleSdpObserver {
-                                            rtcExecutor.execute {
-                                                if (peerConnection !== createdPc) return@execute
-                                                applyScreenBitrateToSender()
-                                                sessionRef.set(
-                                                    mapOf(
-                                                        "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
-                                                        "status" to "answered",
-                                                        "updatedAt" to FieldValue.serverTimestamp()
-                                                    ),
-                                                    SetOptions.merge()
-                                                )
-                                            }
-                                        }, boostedAns)
+                                // 0番目オーディオ：通話回線（通話ON時のみOfferに含まれる）
+                                val hasAudioTr = audioTrs.isNotEmpty()
+                                val enableVoice = hasAudioTr && !extCall && (wantVoice || hostMicEnabled)
+                                ownVoiceActive = enableVoice
+                                CallStateGuard.applySpeakerIfVoiceCall(ctx, enableVoice, extCall)
+
+                                audioTrs.getOrNull(0)?.also { tr ->
+                                    if (enableVoice) {
+                                        tr.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+                                        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                            val src = factory.createAudioSource(MediaConstraints())
+                                            val aTrack = factory.createAudioTrack("ld_host_mic", src)
+                                            aTrack.setEnabled(hostMicEnabled)
+                                            hostAudioSource = src
+                                            hostAudioTrack = aTrack
+                                            tr.sender.setTrack(aTrack, false)
+                                        }
+                                    } else {
+                                        tr.setDirection(RtpTransceiver.RtpTransceiverDirection.INACTIVE)
                                     }
                                 }
-                                override fun onSetSuccess() {}
-                                override fun onCreateFailure(e: String?) {}
-                                override fun onSetFailure(e: String?) {}
-                            }, MediaConstraints())
+
+                                applyScreenBitrateToSender()
+                                onHostUiUpdate?.invoke()
+
+                                pc.createAnswer(object : SdpObserver {
+                                    override fun onCreateSuccess(ans: SessionDescription?) {
+                                        ans ?: return
+                                        rtcExecutor.execute {
+                                            try {
+                                                if (peerConnection !== createdPc) return@execute
+                                                val boostedAns = SessionDescription(ans.type, injectFirstVideoBitrateSdp(ans.description, curMaxBitrateBps / 1000))
+                                                pc.setLocalDescription(simpleSdpObserver {
+                                                    rtcExecutor.execute {
+                                                        if (peerConnection !== createdPc) return@execute
+                                                        applyScreenBitrateToSender()
+                                                        sessionRef.set(
+                                                            mapOf(
+                                                                "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
+                                                                "status" to "answered",
+                                                                "updatedAt" to FieldValue.serverTimestamp()
+                                                            ),
+                                                            SetOptions.merge()
+                                                        )
+                                                    }
+                                                }, boostedAns)
+                                            } catch (_: Throwable) {}
+                                        }
+                                    }
+                                    override fun onSetSuccess() {}
+                                    override fun onCreateFailure(e: String?) {}
+                                    override fun onSetFailure(e: String?) {}
+                                }, MediaConstraints())
+                            } catch (_: Throwable) {}
                         }
                     }, SessionDescription(SessionDescription.Type.OFFER, offerSdp))
-                }
+                } catch (_: Throwable) {}
             }
+        }
 
-            viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
-                val added = snaps?.documentChanges?.filter { it.type == DocumentChange.Type.ADDED }?.mapNotNull { dc ->
-                    val d = dc.document
-                    val mid = d.getString("sdpMid") ?: return@mapNotNull null
-                    val idx = (d.getLong("sdpMLineIndex") ?: 0L).toInt()
-                    val cand = d.getString("candidate") ?: return@mapNotNull null
-                    IceCandidate(mid, idx, cand)
-                } ?: return@addSnapshotListener
-                if (added.isNotEmpty()) {
-                    rtcExecutor.execute {
+        viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
+            val added = snaps?.documentChanges?.filter { it.type == DocumentChange.Type.ADDED }?.mapNotNull { dc ->
+                val d = dc.document
+                val mid = d.getString("sdpMid") ?: return@mapNotNull null
+                val idx = (d.getLong("sdpMLineIndex") ?: 0L).toInt()
+                val cand = d.getString("candidate") ?: return@mapNotNull null
+                IceCandidate(mid, idx, cand)
+            } ?: return@addSnapshotListener
+            if (added.isNotEmpty()) {
+                rtcExecutor.execute {
+                    try {
                         if (peerConnection !== createdPc) return@execute
                         added.forEach { pc.addIceCandidate(it) }
-                    }
+                    } catch (_: Throwable) {}
                 }
             }
         }
     }
 
     private fun sendControlToViewer(json: JSONObject) {
-        val dc = controlChannel ?: return
-        if (dc.state() != DataChannel.State.OPEN) return
-        try { dc.send(DataChannel.Buffer(ByteBuffer.wrap(json.toString().toByteArray(Charsets.UTF_8)), false)) } catch (_: Exception) {}
+        try {
+            val dc = controlChannel ?: return
+            if (dc.state() != DataChannel.State.OPEN) return
+            dc.send(DataChannel.Buffer(ByteBuffer.wrap(json.toString().toByteArray(Charsets.UTF_8)), false))
+        } catch (_: Throwable) {}
     }
 
     private fun handleControlJson(ctx: Context, raw: String) {
@@ -547,17 +585,33 @@ object WebRtcScreenHost {
                     viewerCamActive = j.optBoolean("enabled", false)
                     onHostUiUpdate?.invoke()
                 }
-                "tap" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performTap(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat()) }
-                "swipe" -> if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performSwipe(
-                    j.optDouble("x1", 0.5).toFloat(), j.optDouble("y1", 0.5).toFloat(),
-                    j.optDouble("x2", 0.5).toFloat(), j.optDouble("y2", 0.5).toFloat(),
-                    j.optLong("duration", 220L)
-                )
-                "nav" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.performNav(j.optString("action")) }
-                "text" -> { if (hostAllowRemoteControl) LinkerAccessibilityService.instance?.inputText(j.optString("text")) }
+                "tap" -> {
+                    if (hostAllowRemoteControl) {
+                        LinkerAccessibilityService.instance?.performTap(j.optDouble("x", 0.5).toFloat(), j.optDouble("y", 0.5).toFloat())
+                    }
+                }
+                "swipe" -> {
+                    if (hostAllowRemoteControl) {
+                        LinkerAccessibilityService.instance?.performSwipe(
+                            j.optDouble("x1", 0.5).toFloat(), j.optDouble("y1", 0.5).toFloat(),
+                            j.optDouble("x2", 0.5).toFloat(), j.optDouble("y2", 0.5).toFloat(),
+                            j.optLong("duration", 220L)
+                        )
+                    }
+                }
+                "nav" -> {
+                    if (hostAllowRemoteControl) {
+                        LinkerAccessibilityService.instance?.performNav(j.optString("action"))
+                    }
+                }
+                "text" -> {
+                    if (hostAllowRemoteControl) {
+                        LinkerAccessibilityService.instance?.inputText(j.optString("text"))
+                    }
+                }
                 "wake" -> wakeScreen(ctx)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     @Suppress("DEPRECATION")
@@ -565,23 +619,24 @@ object WebRtcScreenHost {
         try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager
             pm.newWakeLock(PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP, "LinkerDroid:Wake").acquire(4000L)
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     private fun closePeerOnlyInternal() {
         viewerCandListener?.remove(); viewerCandListener = null
-        try { controlChannel?.close() } catch (_: Exception) {}
-        try { bgmChannel?.close() } catch (_: Exception) {}
-        controlChannel = null; bgmChannel = null
+        val oldCtrl = controlChannel; controlChannel = null
+        val oldBgm = bgmChannel; bgmChannel = null
+        try { oldCtrl?.close() } catch (_: Throwable) {}
+        try { oldBgm?.close() } catch (_: Throwable) {}
         screenSender = null; camSender = null
         viewerCamActive = false; remoteViewerCamTrack = null
         ownVoiceActive = false
         hostCamSession?.stop(); hostCamSession = null
-        try { hostAudioTrack?.dispose() } catch (_: Exception) {}
-        try { hostAudioSource?.dispose() } catch (_: Exception) {}
+        try { hostAudioTrack?.dispose() } catch (_: Throwable) {}
+        try { hostAudioSource?.dispose() } catch (_: Throwable) {}
         hostAudioTrack = null; hostAudioSource = null
         val oldPc = peerConnection; peerConnection = null
-        try { oldPc?.close() } catch (_: Exception) {}
+        try { oldPc?.close() } catch (_: Throwable) {}
         appCtx?.let { CallStateGuard.applySpeakerIfVoiceCall(it, false, CallStateGuard.isExternalCallActive(it, false)) }
         onHostUiUpdate?.invoke()
     }
@@ -594,11 +649,11 @@ object WebRtcScreenHost {
         isCapturing = false
         closePeerOnlyInternal()
         bgmSender?.stop(); bgmSender = null
-        try { capturer?.stopCapture() } catch (_: Exception) {}
-        try { capturer?.dispose() } catch (_: Exception) {}
-        try { videoTrack?.dispose() } catch (_: Exception) {}
-        try { videoSource?.dispose() } catch (_: Exception) {}
-        try { surfaceHelper?.dispose() } catch (_: Exception) {}
+        try { capturer?.stopCapture() } catch (_: Throwable) {}
+        try { capturer?.dispose() } catch (_: Throwable) {}
+        try { videoTrack?.dispose() } catch (_: Throwable) {}
+        try { videoSource?.dispose() } catch (_: Throwable) {}
+        try { surfaceHelper?.dispose() } catch (_: Throwable) {}
         capturer = null; videoTrack = null; videoSource = null; surfaceHelper = null
     }
 
