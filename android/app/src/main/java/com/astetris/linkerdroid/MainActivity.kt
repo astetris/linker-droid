@@ -159,6 +159,7 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        WebRtcScreenHost.loadPrefs(this)
 
         googleSignInClient = GoogleSignIn.getClient(this, GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestIdToken(WEB_CLIENT_ID).requestEmail().build())
 
@@ -215,12 +216,12 @@ class MainActivity : AppCompatActivity() {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301)
                 toast("BGM共有にはマイク権限が必要です")
             }
-            WebRtcScreenHost.setHostBgm(checked)
+            WebRtcScreenHost.setHostBgm(checked, this)
             refreshServiceStatus()
         }
         swHostAllowRemote.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
-            WebRtcScreenHost.setHostAllowRemote(checked)
+            WebRtcScreenHost.setHostAllowRemote(checked, this)
             refreshServiceStatus()
             toast(if (checked) "👆 遠隔タッチを許可しました" else "👀 見るだけ専用にしました")
         }
@@ -244,7 +245,7 @@ class MainActivity : AppCompatActivity() {
             if (!ok) toast("📞 他アプリ通話中のためカメラは使えません")
             syncHostSwitches()
         }
-        btnHostCamFlip.setOnClickListener { WebRtcScreenHost.switchHostCam() }
+        btnHostCamFlip.setOnClickListener { WebRtcScreenHost.switchHostCam(this) }
 
         WebRtcScreenHost.onHostUiUpdate = { runOnUiThread { syncHostSwitches(); syncViewerCamPreview(); refreshUi() } }
 
@@ -321,6 +322,9 @@ class MainActivity : AppCompatActivity() {
         spinnerDevices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 selectedTargetIndex = position
+                deviceList.getOrNull(position)?.id?.let { devId ->
+                    getSharedPreferences("linkerdroid_ui_prefs", MODE_PRIVATE).edit().putString("last_target_device_id", devId).apply()
+                }
                 updateSelectedTargetText()
             }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
@@ -427,6 +431,7 @@ class MainActivity : AppCompatActivity() {
         }
         syncHostSwitches()
         refreshUi()
+        switchTab(getSharedPreferences("linkerdroid_ui_prefs", MODE_PRIVATE).getBoolean("last_tab_control", false))
         showLastCrashIfAny()
     }
 
@@ -449,11 +454,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 val curNotice = snap.getString("notice") ?: ""
-                val curVer = snap.getString("latestVersion") ?: "1.6.4"
+                val curVer = snap.getString("latestVersion") ?: "1.6.5"
                 showAdminAuthPrompt(expectedHash, curNotice, curVer)
             }
             .addOnFailureListener {
-                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.4")
+                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.5")
             }
     }
 
@@ -562,7 +567,7 @@ class MainActivity : AppCompatActivity() {
                 val uid = auth.currentUser?.uid ?: return@setPositiveButton toast("ログインしてください")
                 val secMap = mutableMapOf<String, Any>(
                     "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.4" },
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.5" },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val nAdmin = newAdminPassEdit.text.toString().trim()
@@ -644,8 +649,8 @@ class MainActivity : AppCompatActivity() {
         suppressSwitchEvents = true
         swHostBgm.isChecked = WebRtcScreenHost.hostBgmEnabled
         swHostAllowRemote.isChecked = WebRtcScreenHost.hostAllowRemoteControl
-        swHostMic.isChecked = !ext && WebRtcScreenHost.hostMicEnabled
-        swHostCam.isChecked = !ext && WebRtcScreenHost.hostCamEnabled
+        swHostMic.isChecked = WebRtcScreenHost.hostMicEnabled
+        swHostCam.isChecked = WebRtcScreenHost.hostCamEnabled
         swHostMic.isEnabled = !ext
         swHostCam.isEnabled = !ext
         swHostMic.text = if (ext) "📞 他アプリ通話中のためマイク自動ロック" else "🎤 このスマホのマイク（通話）"
@@ -710,6 +715,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun switchTab(showControl: Boolean) {
+        getSharedPreferences("linkerdroid_ui_prefs", MODE_PRIVATE).edit().putBoolean("last_tab_control", showControl).apply()
         panelHost.visibility = if (showControl) View.GONE else View.VISIBLE
         panelControl.visibility = if (showControl) View.VISIBLE else View.GONE
         tabHostBtn.setBackgroundColor(Color.parseColor(if (showControl) "#1E293B" else "#38BDF8"))
@@ -787,7 +793,7 @@ class MainActivity : AppCompatActivity() {
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.6.4"
+                    appVersion = d.getString("appVersion") ?: "1.6.5"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -801,7 +807,9 @@ class MainActivity : AppCompatActivity() {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
             spinnerDevices.adapter = adapter
-            val keepIdx = if (prevTargetId != null) deviceList.indexOfFirst { it.id == prevTargetId } else -1
+            val savedTargetId = getSharedPreferences("linkerdroid_ui_prefs", MODE_PRIVATE).getString("last_target_device_id", null)
+            val preferredId = prevTargetId ?: savedTargetId
+            val keepIdx = if (preferredId != null) deviceList.indexOfFirst { it.id == preferredId } else -1
             selectedTargetIndex = when {
                 keepIdx >= 0 -> keepIdx
                 selectedTargetIndex in deviceList.indices -> selectedTargetIndex
@@ -935,7 +943,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.4" } catch (_: Exception) { "1.6.4" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.5" } catch (_: Exception) { "1.6.5" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

@@ -38,6 +38,9 @@ import java.util.concurrent.Executors
 
 object WebRtcScreenHost {
 
+    private const val HOST_PREFS = "linkerdroid_host_prefs"
+    @Volatile private var prefsLoaded = false
+
     @Volatile var isCapturing = false
         private set
     @Volatile var ownVoiceActive = false
@@ -45,21 +48,22 @@ object WebRtcScreenHost {
     @Volatile var externalCallBlocked = false
         private set
 
-    // 現在のアクセス状態
     @Volatile var isSessionActive = false
         private set
     @Volatile var activeViewerName: String = ""
         private set
-    @Volatile var activeSessionMode: String = "" // "screen" | "voice_call" | "video_call" | "camera_live"
+    @Volatile var activeSessionMode: String = ""
         private set
     @Volatile var activeViewOnly: Boolean = false
         private set
 
+    // ユーザーが明示的に設定したホスト側スイッチ（通話や切断で勝手に上書きしない）
     @Volatile var hostBgmEnabled = true
     @Volatile var hostAllowRemoteControl = true
     @Volatile var hostMicEnabled = false
     @Volatile var hostCamEnabled = false
     @Volatile var hostCamFront = true
+
     @Volatile var viewerWantsBgm = true
     @Volatile var viewerCamActive = false
     @Volatile var remoteViewerCamTrack: VideoTrack? = null
@@ -98,6 +102,31 @@ object WebRtcScreenHost {
     private var curMaxBitrateBps = 5_000_000
     private var curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
 
+    @Synchronized
+    fun loadPrefs(context: Context) {
+        val ctx = context.applicationContext
+        appCtx = ctx
+        if (prefsLoaded) return
+        val sp = ctx.getSharedPreferences(HOST_PREFS, Context.MODE_PRIVATE)
+        hostBgmEnabled = sp.getBoolean("hostBgmEnabled", true)
+        hostAllowRemoteControl = sp.getBoolean("hostAllowRemoteControl", true)
+        hostMicEnabled = sp.getBoolean("hostMicEnabled", false)
+        hostCamEnabled = sp.getBoolean("hostCamEnabled", false)
+        hostCamFront = sp.getBoolean("hostCamFront", true)
+        prefsLoaded = true
+    }
+
+    private fun savePrefs(context: Context? = null) {
+        val c = (context ?: appCtx)?.applicationContext ?: return
+        c.getSharedPreferences(HOST_PREFS, Context.MODE_PRIVATE).edit()
+            .putBoolean("hostBgmEnabled", hostBgmEnabled)
+            .putBoolean("hostAllowRemoteControl", hostAllowRemoteControl)
+            .putBoolean("hostMicEnabled", hostMicEnabled)
+            .putBoolean("hostCamEnabled", hostCamEnabled)
+            .putBoolean("hostCamFront", hostCamFront)
+            .apply()
+    }
+
     fun modeLabelForLog(mode: String, viewOnly: Boolean): String = when (mode) {
         "voice_call" -> "📞 音声通話"
         "video_call" -> "📹 ビデオ通話"
@@ -106,14 +135,13 @@ object WebRtcScreenHost {
     }
 
     fun enforceExternalCallGuard(context: Context): Boolean {
+        loadPrefs(context)
         val ctx = context.applicationContext
-        appCtx = ctx
         val ext = CallStateGuard.isExternalCallActive(ctx, ownVoiceActive)
         val changed = (ext != externalCallBlocked)
         externalCallBlocked = ext
-        if (ext && (hostMicEnabled || hostCamEnabled || ownVoiceActive || activeSessionMode == "camera_live")) {
-            hostMicEnabled = false
-            hostCamEnabled = false
+        // 他アプリ通話中は「実行中の回線だけ」一時停止し、ユーザー保存設定(hostMicEnabled/hostCamEnabled)は上書きしない
+        if (ext && (ownVoiceActive || hostCamSession != null || hostAudioTrack != null || activeSessionMode == "camera_live")) {
             rtcExecutor.execute {
                 val hadVoice = ownVoiceActive
                 ownVoiceActive = false
@@ -135,8 +163,8 @@ object WebRtcScreenHost {
     }
 
     fun startCapture(context: Context, projectionData: Intent, onStateChanged: () -> Unit = {}): Boolean {
+        loadPrefs(context)
         val ctx = context.applicationContext
-        appCtx = ctx
         rtcExecutor.execute {
             val ok = startCaptureInternal(ctx, projectionData, onStateChanged)
             isCapturing = ok
@@ -215,30 +243,33 @@ object WebRtcScreenHost {
         }
     }
 
-    fun setHostBgm(enabled: Boolean) { hostBgmEnabled = enabled }
+    fun setHostBgm(enabled: Boolean, context: Context? = null) {
+        if (context != null) loadPrefs(context)
+        hostBgmEnabled = enabled
+        savePrefs(context)
+    }
 
-    fun setHostAllowRemote(enabled: Boolean) {
+    fun setHostAllowRemote(enabled: Boolean, context: Context? = null) {
+        if (context != null) loadPrefs(context)
         hostAllowRemoteControl = enabled
+        savePrefs(context)
         sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", enabled))
     }
 
     fun setHostMic(context: Context, enabled: Boolean): Boolean {
-        val ctx = context.applicationContext
-        appCtx = ctx
-        if (enabled && enforceExternalCallGuard(ctx)) {
-            hostMicEnabled = false
+        loadPrefs(context)
+        if (enabled && enforceExternalCallGuard(context)) {
             return false
         }
         hostMicEnabled = enabled
+        savePrefs(context)
         rtcExecutor.execute {
-            if (peerConnection != null) {
+            if (peerConnection != null && activeSessionMode == "screen") {
                 if (enabled && hostAudioTrack == null) {
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
                 } else {
                     try { hostAudioTrack?.setEnabled(enabled) } catch (_: Throwable) {}
-                    if (!enabled && activeSessionMode == "screen") {
-                        sendControlToViewer(JSONObject().put("type", "host_mic_off"))
-                    }
+                    if (!enabled) sendControlToViewer(JSONObject().put("type", "host_mic_off"))
                 }
             }
         }
@@ -246,15 +277,14 @@ object WebRtcScreenHost {
     }
 
     fun setHostCam(context: Context, enabled: Boolean): Boolean {
-        val ctx = context.applicationContext
-        appCtx = ctx
-        if (enabled && enforceExternalCallGuard(ctx)) {
-            hostCamEnabled = false
+        loadPrefs(context)
+        if (enabled && enforceExternalCallGuard(context)) {
             return false
         }
         hostCamEnabled = enabled
+        savePrefs(context)
         rtcExecutor.execute {
-            if (peerConnection != null) {
+            if (peerConnection != null && activeSessionMode == "screen") {
                 if (enabled) {
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
                 } else {
@@ -262,15 +292,17 @@ object WebRtcScreenHost {
                     hostCamSession?.stop(); hostCamSession = null
                     sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", false))
                 }
-            } else if (!enabled) {
+            } else if (!enabled && activeSessionMode == "screen") {
                 hostCamSession?.stop(); hostCamSession = null
             }
         }
         return true
     }
 
-    fun switchHostCam() {
+    fun switchHostCam(context: Context? = null) {
+        if (context != null) loadPrefs(context)
         hostCamFront = !hostCamFront
+        savePrefs(context)
         rtcExecutor.execute { hostCamSession?.switchCamera() }
     }
 
@@ -401,14 +433,13 @@ object WebRtcScreenHost {
         passHash: String? = null,
         camFacing: String = "back"
     ) {
+        loadPrefs(context)
         val ctx = context.applicationContext
-        appCtx = ctx
         rtcExecutor.execute {
             val sessionRef = db.collection("users").document(uid)
                 .collection("devices").document(deviceId)
                 .collection("webrtc").document(sessionId)
             try {
-                // ホスト側パスワード検証
                 if (!AccessSecurityManager.verifyAccessHash(ctx, passHash)) {
                     AccessSecurityManager.logAccess(ctx, uid, viewerName, "🔒 パスワード不一致 (${modeLabelForLog(sessionMode, viewOnly)})", "auth_failed", authType = "access", authSuccess = false)
                     sessionRef.set(mapOf("status" to "auth_failed", "error" to "アクセスパスワードが違います"), SetOptions.merge())
@@ -459,31 +490,36 @@ object WebRtcScreenHost {
 
         val extCall = CallStateGuard.isExternalCallActive(ctx, false)
         externalCallBlocked = extCall
-        if (extCall) {
-            hostMicEnabled = false
-            hostCamEnabled = false
-            if (isCallOnly || isCameraLive) {
-                sessionRef.set(mapOf("status" to "error", "error" to "相手スマホは別のアプリで通話中です"), SetOptions.merge())
-                return
-            }
+        if (extCall && (isCallOnly || isCameraLive)) {
+            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホは別のアプリで通話中です"), SetOptions.merge())
+            return
         }
 
-        if (isCameraLive) {
-            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-                sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでカメラ権限が許可されていません"), SetOptions.merge())
-                return
-            }
-            hostCamFront = (camFacing == "front")
-            hostCamEnabled = true
-        } else if (isCallOnly) {
-            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでマイク権限が許可されていません"), SetOptions.merge())
-                return
-            }
-            hostMicEnabled = true
-            if (sessionMode == "video_call" && ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                hostCamEnabled = true
-            }
+        val hasCamPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val hasMicPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+
+        if (isCameraLive && !hasCamPerm) {
+            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでカメラ権限が許可されていません"), SetOptions.merge())
+            return
+        }
+        if (isCallOnly && !hasMicPerm) {
+            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでマイク権限が許可されていません"), SetOptions.merge())
+            return
+        }
+
+        // セッション固有のカメラ／マイク有効状態（保存済みの hostMicEnabled / hostCamEnabled / hostCamFront は絶対に変更しない）
+        val sessionUseCam = when {
+            extCall -> false
+            isCameraLive -> hasCamPerm
+            sessionMode == "video_call" -> hasCamPerm
+            sessionMode == "voice_call" -> false
+            else -> hostCamEnabled && hasCamPerm
+        }
+        val sessionCamFront = if (isCameraLive) (camFacing == "front") else hostCamFront
+        val sessionUseMic = when {
+            extCall || isCameraLive -> false
+            isCallOnly -> hasMicPerm
+            else -> hostMicEnabled && hasMicPerm
         }
 
         WebRtcCore.ensureInit(ctx)
@@ -546,7 +582,7 @@ object WebRtcScreenHost {
                                     try {
                                         if (dc.state() == DataChannel.State.OPEN) {
                                             sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", hostAllowRemoteControl))
-                                            sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamEnabled && hostCamSession?.videoTrack != null))
+                                            sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamSession?.videoTrack != null))
                                             if (isScreenMode) {
                                                 if (!externalCallBlocked && hostCamEnabled && camSender == null) {
                                                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
@@ -605,9 +641,9 @@ object WebRtcScreenHost {
                     val offerHasAudio = Regex("^m=audio", RegexOption.MULTILINE).containsMatchIn(offerSdp)
 
                     val needCamSlot = if (isCallOnly || isCameraLive) (offerVideoCount >= 1) else (offerVideoCount >= 2)
-                    if (!extCall && hostCamEnabled && needCamSlot) {
+                    if (sessionUseCam && needCamSlot) {
                         val camSess = LiveCameraSession()
-                        val camTrack = camSess.start(ctx, hostCamFront)
+                        val camTrack = camSess.start(ctx, sessionCamFront)
                         if (camTrack != null) {
                             hostCamSession = camSess
                             lastCamError = null
@@ -616,7 +652,6 @@ object WebRtcScreenHost {
                             camSender?.let { applyCameraBitrate(it, if (isCameraLive || isCallOnly) 2_200_000 else 900_000) }
                         } else {
                             lastCamError = camSess.lastError
-                            hostCamEnabled = false
                             if (isCameraLive) {
                                 sessionRef.set(mapOf("status" to "error", "error" to "カメラ起動失敗: ${camSess.lastError ?: "不明"}"), SetOptions.merge())
                                 closePeerOnlyInternal()
@@ -625,13 +660,11 @@ object WebRtcScreenHost {
                         }
                     }
 
-                    val voiceSessionActive = !isCameraLive && offerHasAudio && !extCall && (isCallOnly || wantVoice || hostMicEnabled)
+                    val voiceSessionActive = !isCameraLive && offerHasAudio && !extCall && (isCallOnly || wantVoice || sessionUseMic)
                     ownVoiceActive = voiceSessionActive
                     CallStateGuard.applySpeakerIfVoiceCall(ctx, voiceSessionActive, extCall)
 
-                    if (voiceSessionActive && hostMicEnabled &&
-                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
-                    ) {
+                    if (voiceSessionActive && sessionUseMic) {
                         val src = factory.createAudioSource(MediaConstraints())
                         val aTrack = factory.createAudioTrack("ld_host_mic", src)
                         aTrack.setEnabled(true)
@@ -724,10 +757,7 @@ object WebRtcScreenHost {
             val j = JSONObject(raw)
             when (j.optString("type")) {
                 "bye" -> rtcExecutor.execute { closePeerOnlyInternal() }
-                "cam_flip" -> {
-                    hostCamFront = !hostCamFront
-                    rtcExecutor.execute { hostCamSession?.switchCamera() }
-                }
+                "cam_flip" -> rtcExecutor.execute { hostCamSession?.switchCamera() }
                 "bgm_pref" -> { viewerWantsBgm = j.optBoolean("enabled", true) }
                 "viewer_cam" -> {
                     viewerCamActive = j.optBoolean("enabled", false)
@@ -792,11 +822,6 @@ object WebRtcScreenHost {
         val wasVoice = ownVoiceActive
         ownVoiceActive = false
         if (wasVoice) CallStateGuard.markOwnVoiceEnded()
-
-        if (prevMode == "voice_call" || prevMode == "video_call" || prevMode == "camera_live") {
-            hostMicEnabled = false
-            hostCamEnabled = false
-        }
 
         isSessionActive = false
         activeViewerName = ""

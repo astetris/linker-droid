@@ -9,6 +9,7 @@ import java.util.Locale
 class LinkerApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        WebRtcScreenHost.loadPrefs(this)
         val prev = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {

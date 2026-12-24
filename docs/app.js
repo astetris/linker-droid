@@ -26,7 +26,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.4").catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.6.5").catch(() => {});
 }
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +74,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.6.4";
+let sharedLatestVersion = "1.6.5";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; });
 let pendingGateDevice = null;
@@ -85,7 +85,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.6.4", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.6.5", adminPassHash: "" };
 let adminUnlocked = false;
 let volLockUntil = 0;
 
@@ -187,7 +187,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.4"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.5"}`;
   }
 }
 
@@ -282,9 +282,59 @@ $("passModalOk").onclick = async () => {
 };
 $("passModalInput").onkeydown = (e) => { if (e.key === "Enter") $("passModalOk").click(); };
 
+function devPrefKey(devId) { return "ld_dev_prefs_v1_" + devId; }
+
+function loadWebDevicePrefs(devId) {
+  if (!devId) return;
+  try {
+    const raw = localStorage.getItem(devPrefKey(devId));
+    const p = raw ? JSON.parse(raw) : {};
+    if ($("rtcViewOnly")) $("rtcViewOnly").value = p.rtcViewOnly || "control";
+    if ($("rtcPriority")) $("rtcPriority").value = p.rtcPriority || "smooth";
+    if ($("rtcRes")) $("rtcRes").value = String(p.rtcRes || "720");
+    if ($("rtcFps")) $("rtcFps").value = String(p.rtcFps || "60");
+    if ($("camFacingSelect")) $("camFacingSelect").value = p.camFacing || "back";
+    if ($("camFlashCheck")) $("camFlashCheck").checked = !!p.camFlash;
+    if ($("recSecSelect")) $("recSecSelect").value = String(p.recSec || "5");
+    webViewOnly = ($("rtcViewOnly")?.value === "view");
+    webBgmOn = (p.webBgmOn !== undefined) ? !!p.webBgmOn : true;
+    webMicOn = !!p.webMicOn;
+    webCamOn = !!p.webCamOn;
+    webCamFacing = p.webCamFacing || "user";
+    liveCamFacing = p.camFacing || "back";
+    refreshWebCallUi();
+    const targetTab = (p.lastTab && $("tab-" + p.lastTab)) ? p.lastTab : "dashboard";
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === targetTab));
+    document.querySelectorAll(".tab-panel").forEach((el) => el.classList.toggle("hidden", el.id !== "tab-" + targetTab));
+  } catch {}
+}
+
+function saveWebDevicePrefs(devId = unlockedDeviceId) {
+  if (!devId) return;
+  try {
+    const activeTabBtn = document.querySelector(".tab-btn.active");
+    const data = {
+      rtcViewOnly: $("rtcViewOnly")?.value || "control",
+      rtcPriority: $("rtcPriority")?.value || "smooth",
+      rtcRes: $("rtcRes")?.value || "720",
+      rtcFps: $("rtcFps")?.value || "60",
+      webBgmOn,
+      webMicOn,
+      webCamOn,
+      webCamFacing,
+      camFacing: $("camFacingSelect")?.value || liveCamFacing || "back",
+      camFlash: !!$("camFlashCheck")?.checked,
+      recSec: $("recSecSelect")?.value || "5",
+      lastTab: activeTabBtn?.dataset?.tab || "dashboard"
+    };
+    localStorage.setItem(devPrefKey(devId), JSON.stringify(data));
+  } catch {}
+}
+
 function openDeviceWorkspace(d, passHash) {
   unlockedDeviceId = d.id;
   unlockedPassHash = passHash;
+  loadWebDevicePrefs(d.id);
   subscribeSelectedDevice(currentUser.uid, d.id);
   updateGateVsWorkspace();
   renderDashboard();
@@ -333,7 +383,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.4";
+  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.5";
   $("adminNewAccessPassInput").value = "";
   $("adminNewPassInput").value = "";
   renderAdminDevices();
@@ -375,7 +425,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser) return showToast("ログインしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.6.4";
+    const verVal = $("adminVersionInput").value.trim() || "1.6.5";
     const secPayload = {
       notice: noticeVal,
       latestVersion: verVal,
@@ -427,6 +477,7 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
     btn.classList.add("active");
     $("tab-" + btn.dataset.tab).classList.remove("hidden");
+    saveWebDevicePrefs();
     if (btn.dataset.tab !== "remote" && activeSessionMode !== "camera_live") stopRtcSession(true);
     if (btn.dataset.tab !== "camera" && activeSessionMode === "camera_live") stopRtcSession(true);
   };
@@ -497,7 +548,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.6.4";
+      sharedLatestVersion = s.latestVersion || "1.6.5";
     } else {
       sharedAccessPassHash = "";
       sharedAdminPassHash = "";
@@ -680,7 +731,7 @@ function refreshWebCallUi() {
   $("webRemoteControlArea").classList.toggle("hidden", isCall || webViewOnly || !webHostAllowsRemote);
 
   const myCam = $("myCamVideo");
-  if (webCamOn && webCamTrack && webCamTrack.readyState === "live") {
+  if (effCamOn && webCamTrack && webCamTrack.readyState === "live") {
     if (!myCam.srcObject) myCam.srcObject = new MediaStream([webCamTrack]);
     myCam.classList.remove("hidden");
     myCam.play().catch(() => {});
@@ -724,9 +775,11 @@ function stopRtcSession(sendBye = false) {
   $("liveCamFlipBtn").classList.add("hidden");
   $("liveCamSnapBtn").classList.add("hidden");
   $("liveCamStopBtn").classList.add("hidden");
+  activeSessionMode = "screen";
+  refreshWebCallUi();
 }
 
-async function startRtcSession(mode) {
+async function startRtcSession(mode, opts = {}) {
   activeSessionMode = mode;
   stopRtcSession(true);
 
@@ -735,9 +788,11 @@ async function startRtcSession(mode) {
 
   const isCall = (mode === "voice_call" || mode === "video_call");
   const isCamLive = (mode === "camera_live");
-  webViewOnly = (isCall || isCamLive) ? true : ($("rtcViewOnly").value === "view");
-  const wantVoice = !isCamLive && (isCall || webMicOn || webHostNeedsVoice);
-  const wantCam = !isCamLive && ((mode === "video_call") || webCamOn || webHostNeedsCam);
+  const effViewOnly = (isCall || isCamLive) ? true : ($("rtcViewOnly").value === "view");
+  const effMicOn = (opts.forceMic !== undefined) ? opts.forceMic : webMicOn;
+  const effCamOn = (opts.forceCam !== undefined) ? opts.forceCam : webCamOn;
+  const wantVoice = !isCamLive && (isCall || effMicOn || webHostNeedsVoice);
+  const wantCam = !isCamLive && ((mode === "video_call") || effCamOn || webHostNeedsCam);
   refreshWebCallUi();
 
   if (isCamLive) {
@@ -772,7 +827,7 @@ async function startRtcSession(mode) {
     }
   }
   if (wantVoice) {
-    if (webMicOn && webMicTrack && webMicTrack.readyState === "live") {
+    if (effMicOn && webMicTrack && webMicTrack.readyState === "live") {
       webMicSender = pc.addTrack(webMicTrack, new MediaStream([webMicTrack]));
     } else {
       webMicSender = pc.addTransceiver("audio", { direction: "recvonly" }).sender;
@@ -782,7 +837,7 @@ async function startRtcSession(mode) {
   rtcCtrlDc = pc.createDataChannel("control", { ordered: true });
   rtcCtrlDc.onopen = () => {
     sendRtcControl({ type: "bgm_pref", enabled: !isCall && !isCamLive && webBgmOn }, null, {});
-    sendRtcControl({ type: "viewer_cam", enabled: !isCamLive && webCamOn && !!webCamTrack }, null, {});
+    sendRtcControl({ type: "viewer_cam", enabled: !isCamLive && effCamOn && !!webCamTrack }, null, {});
   };
   rtcCtrlDc.onmessage = (ev) => {
     try {
@@ -903,7 +958,7 @@ async function startRtcSession(mode) {
     wantBgm: !isCall && !isCamLive && webBgmOn,
     wantVoice,
     sessionMode: mode,
-    viewOnly: webViewOnly,
+    viewOnly: effViewOnly,
     camFacing: liveCamFacing
   }, true);
 
@@ -952,6 +1007,7 @@ $("liveCamStartBtn").onclick = () => {
 $("liveCamFlipBtn").onclick = () => {
   liveCamFacing = (liveCamFacing === "back") ? "front" : "back";
   $("camFacingSelect").value = liveCamFacing;
+  saveWebDevicePrefs();
   sendRtcControl({ type: "cam_flip" }, null, {});
   showToast(`🔄 カメラを切り替えました (${liveCamFacing === "front" ? "前面" : "背面"})`);
 };
@@ -979,28 +1035,31 @@ document.querySelectorAll(".web-pre").forEach((btn) => {
     $("rtcPriority").value = btn.dataset.p;
     $("rtcRes").value = btn.dataset.r;
     $("rtcFps").value = btn.dataset.f;
+    saveWebDevicePrefs();
     showToast(`プリセット選択: ${btn.textContent}`);
   };
 });
 $("webVoiceCallBtn").onclick = async () => {
   unlockIosAudioInGesture();
-  webHostNeedsVoice = false; webHostNeedsCam = false; webCamOn = false;
+  webHostNeedsVoice = false; webHostNeedsCam = false;
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
-  try { await acquireWebMicInGesture(); webMicOn = true; }
+  try { await acquireWebMicInGesture(); }
   catch (e) { return showToast("マイク許可が必要です: " + e.message); }
-  startRtcSession("voice_call");
+  startRtcSession("voice_call", { forceMic: true, forceCam: false });
 };
 $("webVideoCallBtn").onclick = async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
-  try { await acquireWebMicInGesture(); webMicOn = true; }
+  try { await acquireWebMicInGesture(); }
   catch (e) { return showToast("マイク許可が必要です: " + e.message); }
-  try { await acquireWebCamInGesture(); webCamOn = true; }
-  catch { webCamOn = false; showToast("カメラ許可なし（受信のみで開始）"); }
-  startRtcSession("video_call");
+  let callCamOk = false;
+  try { await acquireWebCamInGesture(); callCamOk = true; }
+  catch { showToast("カメラ許可なし（受信のみで開始）"); }
+  startRtcSession("video_call", { forceMic: true, forceCam: callCamOk });
 };
 $("webRtcStartBtn").onclick = async () => {
   unlockIosAudioInGesture();
+  saveWebDevicePrefs();
   webHostNeedsVoice = false; webHostNeedsCam = false;
   try {
     if (webMicOn) await acquireWebMicInGesture();
@@ -1009,17 +1068,24 @@ $("webRtcStartBtn").onclick = async () => {
   startRtcSession("screen");
 };
 $("webRtcStopBtn").onclick = () => {
-  stopRtcSession(true); stopWebLocalTracks(); webMicOn = false; webCamOn = false; refreshWebCallUi();
+  stopRtcSession(true); stopWebLocalTracks(); refreshWebCallUi();
 };
 $("webFullscreenBtn").onclick = () => {
   const st = $("remoteStage");
   if (!document.fullscreenElement) (st.requestFullscreen || st.webkitRequestFullscreen)?.call(st);
   else (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
 };
-$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
+$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); saveWebDevicePrefs(); refreshWebCallUi(); };
+$("rtcPriority").onchange = () => saveWebDevicePrefs();
+$("rtcRes").onchange = () => saveWebDevicePrefs();
+$("rtcFps").onchange = () => saveWebDevicePrefs();
+$("camFacingSelect").onchange = (e) => { liveCamFacing = e.target.value; saveWebDevicePrefs(); };
+$("camFlashCheck").onchange = () => saveWebDevicePrefs();
+$("recSecSelect").onchange = () => saveWebDevicePrefs();
 $("webBgmToggle").onclick = () => {
   unlockIosAudioInGesture();
   webBgmOn = !webBgmOn;
+  saveWebDevicePrefs();
   sendRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
   refreshWebCallUi();
 };
@@ -1032,6 +1098,7 @@ $("webMicToggle").onclick = async () => {
     webMicOn = false;
     if (webMicTrack) { try { webMicTrack.stop(); } catch {} webMicTrack = null; }
   }
+  saveWebDevicePrefs();
   refreshWebCallUi();
   if (rtcPc && activeSessionMode !== "camera_live") startRtcSession(activeSessionMode);
 };
@@ -1047,11 +1114,13 @@ $("webCamToggle").onclick = async () => {
     if (webCamSender) try { await webCamSender.replaceTrack(null); } catch {}
     sendRtcControl({ type: "viewer_cam", enabled: false }, null, {});
   }
+  saveWebDevicePrefs();
   refreshWebCallUi();
   if (rtcPc && webCamOn && activeSessionMode !== "camera_live") startRtcSession(activeSessionMode);
 };
 $("webCamFlipBtn").onclick = async () => {
   webCamFacing = (webCamFacing === "user") ? "environment" : "user";
+  saveWebDevicePrefs();
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
   try {
     const nt = await acquireWebCamInGesture();

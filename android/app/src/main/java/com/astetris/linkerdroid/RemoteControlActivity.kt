@@ -150,9 +150,9 @@ class RemoteControlActivity : AppCompatActivity() {
                 val blocked = CallStateGuard.isExternalCallActive(this@RemoteControlActivity, ownVoiceActive)
                 if (blocked != externalCallBlocked) {
                     externalCallBlocked = blocked
-                    if (blocked && (micEnabled || camEnabled || ownVoiceActive)) {
+                    if (blocked && (ownVoiceActive || viewerCamSession != null || viewerAudioTrack != null)) {
                         val hadVoice = ownVoiceActive
-                        micEnabled = false; camEnabled = false; hostNeedsVoice = false
+                        hostNeedsVoice = false
                         viewerCamSession?.stop(); viewerCamSession = null
                         try { viewerCamSender?.setTrack(null, false) } catch (_: Throwable) {}
                         try { viewerAudioTrack?.setEnabled(false) } catch (_: Throwable) {}
@@ -280,12 +280,11 @@ class RemoteControlActivity : AppCompatActivity() {
         btnLiveCam = findViewById(R.id.btnLiveCam)
         btnLiveCamFlip = findViewById(R.id.btnLiveCamFlip)
 
-        val prefs = getSharedPreferences("linkerdroid_rtc", MODE_PRIVATE)
-        selPriority = prefs.getString("priority", "smooth") ?: "smooth"
-        selShortSide = prefs.getInt("shortSide", 720)
-        selFps = prefs.getInt("fps", 60)
-        viewOnlyMode = prefs.getBoolean("viewOnly", false)
-        bgmEnabled = prefs.getBoolean("bgmEnabled", true)
+        loadDevicePrefs()
+        if (isCameraLive()) {
+            liveCamFacing = getSharedPreferences("linkerdroid_rtc_devices", MODE_PRIVATE)
+                .getString("dev_${targetId}_liveCamFacing", liveCamFacing) ?: liveCamFacing
+        }
         externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
 
         if (isCameraLive()) {
@@ -310,6 +309,7 @@ class RemoteControlActivity : AppCompatActivity() {
         // ライブカメラ専用ボタン（前後切替＆ライブ映像シャッター保存）
         findViewById<Button>(R.id.btnCamLiveFlip).setOnClickListener {
             liveCamFacing = if (liveCamFacing == "back") "front" else "back"
+            getSharedPreferences("linkerdroid_rtc_devices", MODE_PRIVATE).edit().putString("dev_${targetId}_liveCamFacing", liveCamFacing).apply()
             sendControl(JSONObject().put("type", "cam_flip"), null, emptyMap())
             Toast.makeText(this, "🔄 カメラを切り替えました (${if (liveCamFacing == "front") "前面" else "背面"})", Toast.LENGTH_SHORT).show()
         }
@@ -351,22 +351,22 @@ class RemoteControlActivity : AppCompatActivity() {
 
         screenContainer.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateSurfaceLayout() }
 
-        btnSessionControl.setOnClickListener { viewOnlyMode = false; refreshSetupUi(); refreshLiveBars() }
-        btnSessionViewOnly.setOnClickListener { viewOnlyMode = true; refreshSetupUi(); refreshLiveBars() }
-        btnPreBgm.setOnClickListener { bgmEnabled = !bgmEnabled; bgmPlayer.muted = !bgmEnabled; refreshSetupUi(); refreshLiveBars() }
+        btnSessionControl.setOnClickListener { viewOnlyMode = false; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars() }
+        btnSessionViewOnly.setOnClickListener { viewOnlyMode = true; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars() }
+        btnPreBgm.setOnClickListener { bgmEnabled = !bgmEnabled; bgmPlayer.muted = !bgmEnabled; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars() }
         btnPreMic.setOnClickListener {
             if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はマイクを使えません", Toast.LENGTH_SHORT).show()
             if (!micEnabled && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401); return@setOnClickListener
             }
-            micEnabled = !micEnabled; refreshSetupUi(); refreshLiveBars()
+            micEnabled = !micEnabled; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars()
         }
         btnPreCam.setOnClickListener {
             if (externalCallBlocked) return@setOnClickListener Toast.makeText(this, "📞 他アプリ通話中はカメラを使えません", Toast.LENGTH_SHORT).show()
             if (!camEnabled && !hasPerm(Manifest.permission.CAMERA)) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402); return@setOnClickListener
             }
-            camEnabled = !camEnabled; refreshSetupUi(); refreshLiveBars()
+            camEnabled = !camEnabled; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars()
         }
 
         findViewById<Button>(R.id.btnPreSmooth).setOnClickListener { applySelection("smooth", 720, 60) }
@@ -374,24 +374,18 @@ class RemoteControlActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnPreMax).setOnClickListener { applySelection("smooth", 1440, 120) }
         findViewById<Button>(R.id.btnPreEco).setOnClickListener { applySelection("smooth", 540, 30) }
 
-        btnModeSmooth.setOnClickListener { selPriority = "smooth"; refreshSetupUi() }
-        btnModeQuality.setOnClickListener { selPriority = "quality"; refreshSetupUi() }
-        btnRes540.setOnClickListener { selShortSide = 540; refreshSetupUi() }
-        btnRes720.setOnClickListener { selShortSide = 720; refreshSetupUi() }
-        btnRes1080.setOnClickListener { selShortSide = 1080; refreshSetupUi() }
-        btnResNative.setOnClickListener { selShortSide = 1440; refreshSetupUi() }
-        btnFps30.setOnClickListener { selFps = 30; refreshSetupUi() }
-        btnFps60.setOnClickListener { selFps = 60; refreshSetupUi() }
-        btnFps120.setOnClickListener { selFps = 120; refreshSetupUi() }
+        btnModeSmooth.setOnClickListener { selPriority = "smooth"; saveDevicePrefs(); refreshSetupUi() }
+        btnModeQuality.setOnClickListener { selPriority = "quality"; saveDevicePrefs(); refreshSetupUi() }
+        btnRes540.setOnClickListener { selShortSide = 540; saveDevicePrefs(); refreshSetupUi() }
+        btnRes720.setOnClickListener { selShortSide = 720; saveDevicePrefs(); refreshSetupUi() }
+        btnRes1080.setOnClickListener { selShortSide = 1080; saveDevicePrefs(); refreshSetupUi() }
+        btnResNative.setOnClickListener { selShortSide = 1440; saveDevicePrefs(); refreshSetupUi() }
+        btnFps30.setOnClickListener { selFps = 30; saveDevicePrefs(); refreshSetupUi() }
+        btnFps60.setOnClickListener { selFps = 60; saveDevicePrefs(); refreshSetupUi() }
+        btnFps120.setOnClickListener { selFps = 120; saveDevicePrefs(); refreshSetupUi() }
 
         findViewById<Button>(R.id.btnStartConnect).setOnClickListener {
-            prefs.edit()
-                .putString("priority", selPriority)
-                .putInt("shortSide", selShortSide)
-                .putInt("fps", selFps)
-                .putBoolean("viewOnly", viewOnlyMode)
-                .putBoolean("bgmEnabled", bgmEnabled)
-                .apply()
+            saveDevicePrefs()
             hostNeedsVoice = false
             hostNeedsCam = false
             setupOverlay.visibility = View.GONE
@@ -401,12 +395,14 @@ class RemoteControlActivity : AppCompatActivity() {
 
         btnLiveMode.setOnClickListener {
             viewOnlyMode = !viewOnlyMode
+            saveDevicePrefs()
             refreshLiveBars()
             Toast.makeText(this, if (viewOnlyMode) "👀 見るだけモード" else "🎮 遠隔操作モード", Toast.LENGTH_SHORT).show()
         }
         btnLiveBgm.setOnClickListener {
             bgmEnabled = !bgmEnabled
             bgmPlayer.muted = !bgmEnabled
+            saveDevicePrefs()
             sendControl(JSONObject().put("type", "bgm_pref").put("enabled", bgmEnabled), null, emptyMap())
             refreshLiveBars()
         }
@@ -416,6 +412,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 401); return@setOnClickListener
             }
             micEnabled = !micEnabled
+            saveDevicePrefs()
             refreshLiveBars()
             if (peerConnection != null) {
                 if (isCallOnly()) {
@@ -437,6 +434,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402); return@setOnClickListener
             }
             camEnabled = !camEnabled
+            saveDevicePrefs()
             if (sessionMode == "voice_call" && camEnabled) sessionMode = "video_call"
             refreshLiveBars()
             if (peerConnection != null) {
@@ -454,6 +452,7 @@ class RemoteControlActivity : AppCompatActivity() {
         }
         btnLiveCamFlip.setOnClickListener {
             camFront = !camFront
+            saveDevicePrefs()
             viewerCamSession?.switchCamera()
         }
 
@@ -587,6 +586,35 @@ class RemoteControlActivity : AppCompatActivity() {
         }
     }
 
+    private fun prefKey(name: String) = "dev_${targetId}_$name"
+
+    private fun loadDevicePrefs() {
+        val sp = getSharedPreferences("linkerdroid_rtc_devices", MODE_PRIVATE)
+        val legacy = getSharedPreferences("linkerdroid_rtc", MODE_PRIVATE)
+        selPriority = sp.getString(prefKey("priority"), null) ?: legacy.getString("priority", "smooth") ?: "smooth"
+        selShortSide = sp.getInt(prefKey("shortSide"), legacy.getInt("shortSide", 720))
+        selFps = sp.getInt(prefKey("fps"), legacy.getInt("fps", 60))
+        viewOnlyMode = sp.getBoolean(prefKey("viewOnly"), legacy.getBoolean("viewOnly", false))
+        bgmEnabled = sp.getBoolean(prefKey("bgmEnabled"), legacy.getBoolean("bgmEnabled", true))
+        micEnabled = sp.getBoolean(prefKey("micEnabled"), false)
+        camEnabled = sp.getBoolean(prefKey("camEnabled"), false)
+        camFront = sp.getBoolean(prefKey("camFront"), true)
+    }
+
+    private fun saveDevicePrefs() {
+        if (isCallOnly() || isCameraLive() || targetId.isBlank()) return
+        getSharedPreferences("linkerdroid_rtc_devices", MODE_PRIVATE).edit()
+            .putString(prefKey("priority"), selPriority)
+            .putInt(prefKey("shortSide"), selShortSide)
+            .putInt(prefKey("fps"), selFps)
+            .putBoolean(prefKey("viewOnly"), viewOnlyMode)
+            .putBoolean(prefKey("bgmEnabled"), bgmEnabled)
+            .putBoolean(prefKey("micEnabled"), micEnabled)
+            .putBoolean(prefKey("camEnabled"), camEnabled)
+            .putBoolean(prefKey("camFront"), camFront)
+            .apply()
+    }
+
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
     private fun isControlActive() = !isCallOnly() && !isCameraLive() && !viewOnlyMode && hostAllowsRemote
 
@@ -611,6 +639,7 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private fun applySelection(priority: String, shortSide: Int, fps: Int) {
         selPriority = priority; selShortSide = shortSide; selFps = fps
+        saveDevicePrefs()
         refreshSetupUi()
     }
 
@@ -721,7 +750,7 @@ class RemoteControlActivity : AppCompatActivity() {
 
         externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
         if (externalCallBlocked) {
-            micEnabled = false; camEnabled = false; hostNeedsVoice = false
+            hostNeedsVoice = false
             if (isCallOnly()) {
                 showStep("📞 他アプリ通話中", "別のアプリで通話中のため開始できません")
                 return
@@ -824,7 +853,6 @@ class RemoteControlActivity : AppCompatActivity() {
                         if (p != null) viewerCamSender?.parameters = p
                     } catch (_: Throwable) {}
                 } else {
-                    camEnabled = false
                     runOnUiThread { Toast.makeText(this, "カメラ起動失敗: ${camSess.lastError ?: "不明"}", Toast.LENGTH_SHORT).show() }
                     viewerCamSender = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)).sender
                 }
@@ -1107,10 +1135,10 @@ class RemoteControlActivity : AppCompatActivity() {
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (!granted) return
         if (requestCode == 401) {
-            micEnabled = true; refreshSetupUi(); refreshLiveBars()
+            micEnabled = true; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars()
             if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
         } else if (requestCode == 402) {
-            camEnabled = true; refreshSetupUi(); refreshLiveBars()
+            camEnabled = true; saveDevicePrefs(); refreshSetupUi(); refreshLiveBars()
             if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
         }
     }
