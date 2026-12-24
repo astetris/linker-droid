@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Environment
 import android.provider.Settings
+import android.text.InputType
 import android.util.Base64
 import android.view.View
 import android.widget.AdapterView
@@ -43,12 +44,15 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.Query
+import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import java.text.SimpleDateFormat
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -62,8 +66,10 @@ class MainActivity : AppCompatActivity() {
         val online: Boolean, val screenSharing: Boolean, val remoteControlReady: Boolean,
         val permCamera: Boolean, val permMic: Boolean, val permNotifListener: Boolean,
         val permPostNotif: Boolean, val permStorage: Boolean, val permDndPolicy: Boolean,
-        val volMedia: Int, val volMediaMax: Int, val volRing: Int, val volRingMax: Int, val lastVolumeError: String,
+        val volMedia: Int, val volMediaMax: Int, val volRing: Int, val volRingMax: Int,
+        val lastVolumeError: String,
         val hostBgmEnabled: Boolean, val hostAllowRemote: Boolean,
+        val accessPassEnabled: Boolean, val accessPassHash: String,
         val isBeingViewed: Boolean, val activeViewerName: String, val activeSessionMode: String,
         val appVersion: String
     )
@@ -86,6 +92,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtRemoteReady: TextView
     private lateinit var txtLanInfo: TextView
 
+    // ホスト側パスワード保護・履歴
+    private lateinit var txtAccessPassState: TextView
+    private lateinit var swAccessPassEnabled: Switch
+    private lateinit var editAccessPass: EditText
+    private lateinit var txtAccessHistory: TextView
+
+    // ホスト側共有・通話スイッチ
     private lateinit var swHostBgm: Switch
     private lateinit var swHostAllowRemote: Switch
     private lateinit var swHostMic: Switch
@@ -97,7 +110,12 @@ class MainActivity : AppCompatActivity() {
     private var viewerCamInitialized = false
     private var suppressSwitchEvents = false
 
+    // コントロール側（機種選択ゲート＆展開ワークスペース）
     private lateinit var spinnerDevices: Spinner
+    private lateinit var txtSelectPrompt: TextView
+    private lateinit var btnConnectTarget: Button
+    private lateinit var btnLockTarget: Button
+    private lateinit var controlWorkspace: LinearLayout
     private lateinit var txtTargetInfo: TextView
     private lateinit var txtTargetPerms: TextView
     private lateinit var txtTargetVol: TextView
@@ -106,9 +124,13 @@ class MainActivity : AppCompatActivity() {
 
     private val deviceList = mutableListOf<RemoteDevice>()
     private var selectedTargetIndex = 0
+    private var unlockedDeviceId: String? = null
+    private var unlockedPassHash: String = ""
+
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
     private var notifsListener: ListenerRegistration? = null
+    private var accessLogsListener: ListenerRegistration? = null
 
     private val googleLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val task = GoogleSignIn.getSignedInAccountFromIntent(result.data)
@@ -146,6 +168,11 @@ class MainActivity : AppCompatActivity() {
         txtAccount = findViewById(R.id.txtAccount); txtStatus = findViewById(R.id.txtStatus)
         txtRemoteReady = findViewById(R.id.txtRemoteReady); txtLanInfo = findViewById(R.id.txtLanInfo)
 
+        txtAccessPassState = findViewById(R.id.txtAccessPassState)
+        swAccessPassEnabled = findViewById(R.id.swAccessPassEnabled)
+        editAccessPass = findViewById(R.id.editAccessPass)
+        txtAccessHistory = findViewById(R.id.txtAccessHistory)
+
         swHostBgm = findViewById(R.id.swHostBgm)
         swHostAllowRemote = findViewById(R.id.swHostAllowRemote)
         swHostMic = findViewById(R.id.swHostMic)
@@ -155,6 +182,10 @@ class MainActivity : AppCompatActivity() {
         surfaceViewerCam = findViewById(R.id.surfaceViewerCam)
 
         spinnerDevices = findViewById(R.id.spinnerDevices)
+        txtSelectPrompt = findViewById(R.id.txtSelectPrompt)
+        btnConnectTarget = findViewById(R.id.btnConnectTarget)
+        btnLockTarget = findViewById(R.id.btnLockTarget)
+        controlWorkspace = findViewById(R.id.controlWorkspace)
         txtTargetInfo = findViewById(R.id.txtTargetInfo)
         txtTargetPerms = findViewById(R.id.txtTargetPerms)
         txtTargetVol = findViewById(R.id.txtTargetVol)
@@ -166,6 +197,54 @@ class MainActivity : AppCompatActivity() {
             toast("接続を終了しました")
         }
 
+        // アクセスパスワード設定
+        syncAccessPassUi()
+        swAccessPassEnabled.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
+            val plain = editAccessPass.text.toString().trim()
+            if (checked && plain.isEmpty()) {
+                suppressSwitchEvents = true
+                swAccessPassEnabled.isChecked = false
+                suppressSwitchEvents = false
+                toast("先にパスワードを入力してください")
+                return@setOnCheckedChangeListener
+            }
+            AccessSecurityManager.saveAccessPass(this, checked, plain)
+            syncAccessPassUi()
+            refreshServiceStatus()
+            toast(if (checked) "🔒 アクセスパスワードをONにしました" else "🔓 アクセスパスワードをOFFにしました")
+        }
+        findViewById<Button>(R.id.btnSaveAccessPass).setOnClickListener {
+            val plain = editAccessPass.text.toString().trim()
+            val wantOn = swAccessPassEnabled.isChecked || plain.isNotEmpty()
+            if (wantOn && plain.isEmpty()) {
+                toast("パスワードを入力してください")
+                return@setOnClickListener
+            }
+            AccessSecurityManager.saveAccessPass(this, wantOn, plain)
+            syncAccessPassUi()
+            refreshServiceStatus()
+            toast("🔒 パスワードを保存しました（${if (wantOn) "ON" else "OFF"}）")
+        }
+
+        // アクセス履歴消去
+        findViewById<Button>(R.id.btnClearAccessHistory).setOnClickListener {
+            val uid = auth.currentUser?.uid ?: return@setOnClickListener
+            AlertDialog.Builder(this)
+                .setTitle("アクセス履歴の消去")
+                .setMessage("この端末に記録されたアクセス履歴をすべて削除しますか？")
+                .setPositiveButton("削除") { _, _ ->
+                    val myId = DeviceInfoHelper.getDeviceId(this)
+                    db.collection("users").document(uid).collection("devices").document(myId)
+                        .collection("access_logs").get().addOnSuccessListener { snaps ->
+                            snaps.documents.forEach { it.reference.delete() }
+                            toast("履歴を消去しました")
+                        }
+                }
+                .setNegativeButton("キャンセル", null).show()
+        }
+
+        // ホスト側 共有・通話スイッチ
         swHostBgm.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
@@ -241,15 +320,12 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("設定を開く") { _, _ -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
                 .setNegativeButton("キャンセル", null).show()
         }
-        findViewById<Button>(R.id.btnPushClipboard).setOnClickListener {
-            val user = auth.currentUser ?: return@setOnClickListener
-            val text = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
-            if (text.isNullOrBlank()) return@setOnClickListener toast("クリップボードが空です")
-            db.collection("users").document(user.uid).collection("clipboard").add(mapOf("text" to text, "source" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp()))
-                .addOnSuccessListener { toast("送信しました！") }
-        }
         findViewById<Button>(R.id.btnCamMicPerm).setOnClickListener {
             ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO), 300)
+        }
+        findViewById<Button>(R.id.btnDndPerm).setOnClickListener {
+            try { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+            catch (_: Exception) { toast("設定画面を開けませんでした") }
         }
         findViewById<Button>(R.id.btnNotifAccess).setOnClickListener {
             AlertDialog.Builder(this).setTitle("通知アクセス権限の許可")
@@ -257,34 +333,78 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("設定を開く") { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 .setNegativeButton("キャンセル", null).show()
         }
-        findViewById<Button>(R.id.btnDndPerm).setOnClickListener {
-            try {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
-            } catch (_: Exception) {
-                toast("設定画面を開けませんでした")
-            }
-        }
         findViewById<Button>(R.id.btnStoragePerm).setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (!Environment.isExternalStorageManager()) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply { data = Uri.parse("package:$packageName") })
                 else toast("すでに許可済みです！")
             } else ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.WRITE_EXTERNAL_STORAGE), 200)
         }
+        findViewById<Button>(R.id.btnPushClipboard).setOnClickListener {
+            val user = auth.currentUser ?: return@setOnClickListener
+            val text = (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()
+            if (text.isNullOrBlank()) return@setOnClickListener toast("クリップボードが空です")
+            db.collection("users").document(user.uid).collection("clipboard").add(mapOf("text" to text, "source" to Build.MODEL, "createdAt" to FieldValue.serverTimestamp()))
+                .addOnSuccessListener { toast("送信しました！") }
+        }
         findViewById<Button>(R.id.btnOpenWeb).setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://astetris.github.io/linker-droid/"))) }
+        findViewById<Button>(R.id.btnOpenAdmin).setOnClickListener { promptAdminPasswordAndOpen() }
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkAppUpdate() }
         findViewById<Button>(R.id.btnLogout).setOnClickListener {
             stopService(Intent(this, LinkerService::class.java)); clearListeners(); auth.signOut(); googleSignInClient.signOut(); refreshUi(); toast("ログアウトしました")
         }
 
+        // 機種選択ゲート処理
         spinnerDevices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) { selectedTargetIndex = position; updateSelectedTargetText() }
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedTargetIndex = position
+                updateSelectedTargetText()
+            }
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        // 通話・ビデ通・画面共有起動ボタン
+        btnConnectTarget.setOnClickListener {
+            val t = currentTarget() ?: return@setOnClickListener toast("接続する機種がありません")
+            if (t.accessPassEnabled && t.accessPassHash.isNotEmpty()) {
+                val inp = EditText(this).apply {
+                    hint = "相手スマホのアクセスパスワード"
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                AlertDialog.Builder(this)
+                    .setTitle("🔒 パスワード認証 (${t.name})")
+                    .setMessage("この端末はパスワード保護されています。パスワードを入力してください。")
+                    .setView(inp)
+                    .setPositiveButton("アクセス") { _, _ ->
+                        val h = AccessSecurityManager.hashAccessPassword(inp.text.toString().trim())
+                        if (h == t.accessPassHash) {
+                            unlockedDeviceId = t.id
+                            unlockedPassHash = h
+                            updateSelectedTargetText()
+                            toast("🔓 認証しました！")
+                        } else {
+                            toast("❌ パスワードが違います")
+                        }
+                    }
+                    .setNegativeButton("キャンセル", null)
+                    .show()
+            } else {
+                unlockedDeviceId = t.id
+                unlockedPassHash = ""
+                updateSelectedTargetText()
+            }
+        }
+
+        btnLockTarget.setOnClickListener {
+            unlockedDeviceId = null
+            unlockedPassHash = ""
+            updateSelectedTargetText()
+            toast("🔒 端末操作パネルを閉じました")
+        }
+
+        // 展開ワークスペース内の各種機能ボタン
         findViewById<Button>(R.id.btnStartVoiceCall).setOnClickListener { launchRemote("voice_call") }
         findViewById<Button>(R.id.btnStartVideoCall).setOnClickListener { launchRemote("video_call") }
         findViewById<Button>(R.id.btnOpenRemoteScreen).setOnClickListener { launchRemote("screen") }
+        findViewById<Button>(R.id.btnOpenLiveCamera).setOnClickListener { launchRemote("camera_live", "back") }
 
         findViewById<Button>(R.id.btnOpenTargetFiles).setOnClickListener {
             val t = currentTarget() ?: return@setOnClickListener toast("端末未選択")
@@ -321,8 +441,99 @@ class MainActivity : AppCompatActivity() {
         showLastCrashIfAny()
     }
 
-    private fun launchRemote(sessionMode: String) {
+    private fun syncAccessPassUi() {
+        val enabled = AccessSecurityManager.isAccessPassEnabled(this)
+        val plain = AccessSecurityManager.getAccessPassPlain(this)
+        suppressSwitchEvents = true
+        swAccessPassEnabled.isChecked = enabled
+        if (editAccessPass.text.isNullOrEmpty() && plain.isNotEmpty()) {
+            editAccessPass.setText(plain)
+        }
+        suppressSwitchEvents = false
+        txtAccessPassState.text = if (enabled) "現在：🔒 ON（アクセス時にパスワードを要求します）" else "現在：🔓 OFF（パスワード不要でアクセス可）"
+        txtAccessPassState.setTextColor(Color.parseColor(if (enabled) "#10B981" else "#94A3B8"))
+    }
+
+    private fun promptAdminPasswordAndOpen() {
+        db.collection("system").document("config").get().addOnSuccessListener { snap ->
+            val expectedHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() }
+                ?: AccessSecurityManager.defaultAdminHash()
+            val curNotice = snap.getString("notice") ?: ""
+            val curVer = snap.getString("latestVersion") ?: "1.6.0"
+
+            val inp = EditText(this).apply {
+                hint = "管理者パスワードを入力"
+                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            }
+            AlertDialog.Builder(this)
+                .setTitle("🛡️ 管理者認証")
+                .setMessage("管理者パスワードを入力してください。（初期値: admin1246）")
+                .setView(inp)
+                .setPositiveButton("開く") { _, _ ->
+                    val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
+                    if (enteredHash == expectedHash) {
+                        showAdminPanelDialog(curNotice, curVer)
+                    } else {
+                        toast("❌ 管理者パスワードが違います")
+                    }
+                }
+                .setNegativeButton("キャンセル", null)
+                .show()
+        }.addOnFailureListener { e ->
+            toast("設定の読み込み失敗: ${e.message}")
+        }
+    }
+
+    private fun showAdminPanelDialog(curNotice: String, curVer: String) {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(42, 24, 42, 10)
+        }
+        val noticeEdit = EditText(this).apply { hint = "全端末向けお知らせバナー"; setText(curNotice) }
+        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.6.0)"; setText(curVer) }
+        val newPassEdit = EditText(this).apply {
+            hint = "新しい管理者パスワード（空欄で変更なし）"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        val devSummary = TextView(this).apply {
+            textSize = 12f
+            setPadding(0, 16, 0, 0)
+            text = "📱 登録端末 (${deviceList.size}台):\n" + deviceList.joinToString("\n") {
+                "・${it.name} (${if (it.online) "オンライン" else "オフライン"} / 🔋${it.battery}% / v${it.appVersion})"
+            }
+        }
+        container.addView(TextView(this).apply { text = "📢 お知らせ" })
+        container.addView(noticeEdit)
+        container.addView(TextView(this).apply { text = "📦 推奨バージョン" })
+        container.addView(verEdit)
+        container.addView(TextView(this).apply { text = "🔑 管理者パスワード変更" })
+        container.addView(newPassEdit)
+        container.addView(devSummary)
+
+        AlertDialog.Builder(this)
+            .setTitle("🛡️ 管理者パネル")
+            .setView(container)
+            .setPositiveButton("保存") { _, _ ->
+                val map = mutableMapOf<String, Any>(
+                    "notice" to noticeEdit.text.toString().trim(),
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.0" },
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                val np = newPassEdit.text.toString().trim()
+                if (np.isNotEmpty()) {
+                    map["adminPassHash"] = AccessSecurityManager.hashAdminPassword(np)
+                }
+                db.collection("system").document("config").set(map, SetOptions.merge())
+                    .addOnSuccessListener { toast("✅ 管理者設定を保存しました") }
+                    .addOnFailureListener { e -> toast("保存失敗: ${e.message}") }
+            }
+            .setNegativeButton("閉じる", null)
+            .show()
+    }
+
+    private fun launchRemote(sessionMode: String, camFacing: String = "back") {
         val t = currentTarget() ?: return toast("接続する端末がありません")
+        if (!isTargetUnlocked(t)) return toast("先に「この機種にアクセス」を押してください")
         startActivity(Intent(this, RemoteControlActivity::class.java).apply {
             putExtra("deviceId", t.id)
             putExtra("deviceName", t.name)
@@ -330,6 +541,8 @@ class MainActivity : AppCompatActivity() {
             putExtra("serverPort", t.serverPort)
             putExtra("serverToken", t.serverToken)
             putExtra("sessionMode", sessionMode)
+            putExtra("passHash", unlockedPassHash)
+            putExtra("camFacing", camFacing)
         })
     }
 
@@ -396,6 +609,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        syncAccessPassUi()
         syncHostSwitches()
         syncViewerCamPreview()
         refreshUi()
@@ -434,13 +648,8 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        // アクセス中ライブバナーの更新
         if (WebRtcScreenHost.isSessionActive) {
-            val modeLabel = when (WebRtcScreenHost.activeSessionMode) {
-                "voice_call" -> "📞 音声通話中"
-                "video_call" -> "📹 ビデオ通話中"
-                else -> if (WebRtcScreenHost.activeViewOnly || !WebRtcScreenHost.hostAllowRemoteControl) "👀 閲覧中" else "🎮 遠隔操作中"
-            }
+            val modeLabel = WebRtcScreenHost.modeLabelForLog(WebRtcScreenHost.activeSessionMode, WebRtcScreenHost.activeViewOnly)
             hostAccessBanner.visibility = View.VISIBLE
             txtHostAccessBanner.text = "🔴 ${WebRtcScreenHost.activeViewerName} が接続中\n$modeLabel"
         } else {
@@ -459,6 +668,7 @@ class MainActivity : AppCompatActivity() {
         devicesListener?.remove(); devicesListener = null
         snapsListener?.remove(); snapsListener = null
         notifsListener?.remove(); notifsListener = null
+        accessLogsListener?.remove(); accessLogsListener = null
     }
 
     private fun subscribeControllerData(uid: String) {
@@ -486,22 +696,48 @@ class MainActivity : AppCompatActivity() {
                     lastVolumeError = d.getString("lastVolumeError") ?: "",
                     hostBgmEnabled = d.getBoolean("hostBgmEnabled") != false,
                     hostAllowRemote = d.getBoolean("hostAllowRemote") != false,
+                    accessPassEnabled = d.getBoolean("accessPassEnabled") == true,
+                    accessPassHash = d.getString("accessPassHash") ?: "",
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.5.1"
+                    appVersion = d.getString("appVersion") ?: "1.6.0"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
+            val prevTargetId = currentTarget()?.id
             deviceList.clear(); deviceList.addAll(list)
-            val labels = list.map { "${if (it.online) "🟢" else "⚪"} ${it.name}${if (it.id == myId) " (この端末)" else ""} [🔋${it.battery}%]" }
+            val labels = list.map {
+                val lockIcon = if (it.accessPassEnabled) " 🔒" else ""
+                "${if (it.online) "🟢" else "⚪"} ${it.name}${if (it.id == myId) " (この端末)" else ""}$lockIcon [🔋${it.battery}%]"
+            }
             val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, labels).apply {
                 setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
             }
             spinnerDevices.adapter = adapter
-            if (selectedTargetIndex in deviceList.indices) spinnerDevices.setSelection(selectedTargetIndex)
+            val keepIdx = if (prevTargetId != null) deviceList.indexOfFirst { it.id == prevTargetId } else -1
+            selectedTargetIndex = when {
+                keepIdx >= 0 -> keepIdx
+                selectedTargetIndex in deviceList.indices -> selectedTargetIndex
+                else -> 0
+            }
+            if (deviceList.isNotEmpty()) spinnerDevices.setSelection(selectedTargetIndex)
             updateSelectedTargetText()
         }
+
+        // この端末のアクセス履歴をリアルタイム購読
+        val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
+        accessLogsListener = db.collection("users").document(uid).collection("devices").document(myId)
+            .collection("access_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(25)
+            .addSnapshotListener { snaps, _ ->
+                val lines = snaps?.documents?.map { doc ->
+                    val tStr = (doc.get("createdAt") as? Timestamp)?.toDate()?.let { fmt.format(it) } ?: "たった今"
+                    val v = doc.getString("viewerName") ?: "別端末"
+                    val a = doc.getString("action") ?: "アクセス"
+                    "・[$tStr] $v — $a"
+                } ?: emptyList()
+                txtAccessHistory.text = if (lines.isEmpty()) "アクセス履歴はまだありません" else lines.joinToString("\n")
+            }
 
         snapsListener = db.collection("users").document(uid).collection("camera_snaps")
             .orderBy("createdAt", Query.Direction.DESCENDING).limit(1).addSnapshotListener { snaps, _ ->
@@ -522,23 +758,51 @@ class MainActivity : AppCompatActivity() {
     private fun currentTarget(): RemoteDevice? =
         if (selectedTargetIndex in deviceList.indices) deviceList[selectedTargetIndex] else deviceList.firstOrNull()
 
+    private fun isTargetUnlocked(t: RemoteDevice?): Boolean {
+        if (t == null || unlockedDeviceId != t.id) return false
+        if (t.accessPassEnabled && t.accessPassHash.isNotEmpty() && unlockedPassHash != t.accessPassHash) {
+            unlockedDeviceId = null
+            unlockedPassHash = ""
+            return false
+        }
+        return true
+    }
+
     private fun okMark(v: Boolean) = if (v) "🟢 許可" else "⚪ 未許可"
 
     private fun updateSelectedTargetText() {
-        val t = currentTarget() ?: run {
-            txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
-            txtTargetPerms.text = "端末未選択"
-            txtTargetVol.text = "🔊 メディア: -- / 🔔 着信: --"
+        val t = currentTarget()
+        if (t == null) {
+            controlWorkspace.visibility = View.GONE
+            btnLockTarget.visibility = View.GONE
+            txtSelectPrompt.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
             return
         }
+
+        val unlocked = isTargetUnlocked(t)
+        controlWorkspace.visibility = if (unlocked) View.VISIBLE else View.GONE
+        btnLockTarget.visibility = if (unlocked) View.VISIBLE else View.GONE
+        btnConnectTarget.text = when {
+            unlocked -> "✅ アクセス中 (${t.name})"
+            t.accessPassEnabled -> "🔒 パスワード入力してアクセス"
+            else -> "🔓 この機種にアクセス"
+        }
+        txtSelectPrompt.text = when {
+            unlocked -> "操作パネルを展開中（別機種を選ぶか「閉じる」でロック）"
+            t.accessPassEnabled -> "🔒 この端末はパスワード保護がONです。認証後に全機能が表示されます。"
+            else -> "「この機種にアクセス」を押すと画面共有・通話・カメラ等の全機能が表示されます。"
+        }
+        if (!unlocked) return
+
         val activeLine = if (t.isBeingViewed) "\n🔴 現在アクセス中: ${t.activeViewerName} (${t.activeSessionMode})" else ""
         val volErr = if (t.lastVolumeError.isNotBlank()) "\n⚠️ ${t.lastVolumeError}" else ""
         txtTargetVol.text = "🔊 メディア: ${t.volMedia}/${t.volMediaMax} ｜ 🔔 着信: ${t.volRing}/${t.volRingMax}$volErr"
         txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})$activeLine"
 
         txtTargetPerms.text = buildString {
+            append("🔐 パスワード保護：${if (t.accessPassEnabled) "🔒 ON" else "🔓 OFF"}\n")
             append("🖥️ 画面共有：${if (t.screenSharing) "🟢 共有ON" else "⚪ OFF"}\n")
-            append("👆 遠隔タッチ(ユーザー補助)：${okMark(t.remoteControlReady)} / 相手許可スイッチ:${if (t.hostAllowRemote) "ON" else "OFF"}\n")
+            append("👆 遠隔タッチ(ユーザー補助)：${okMark(t.remoteControlReady)} / 相手許可SW:${if (t.hostAllowRemote) "ON" else "OFF"}\n")
             append("🎤 マイク権限：${okMark(t.permMic)} / 🔊 BGM送信:${if (t.hostBgmEnabled) "ON" else "OFF"}\n")
             append("📷 カメラ権限：${okMark(t.permCamera)}\n")
             append("🔔 通知連携：${okMark(t.permNotifListener)} / 通知表示：${okMark(t.permPostNotif)}\n")
@@ -550,8 +814,12 @@ class MainActivity : AppCompatActivity() {
     private fun sendToTarget(type: String, payload: Map<String, Any> = emptyMap()) {
         val user = auth.currentUser ?: return
         val t = currentTarget() ?: return toast("端末を選択してください")
+        if (!isTargetUnlocked(t)) return toast("先に「この機種にアクセス」を押してください")
+        val fullPayload = payload.toMutableMap()
+        if (unlockedPassHash.isNotEmpty()) fullPayload["passHash"] = unlockedPassHash
+        fullPayload["viewerName"] = Build.MODEL
         db.collection("users").document(user.uid).collection("devices").document(t.id).collection("commands")
-            .add(mapOf("type" to type, "payload" to payload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
+            .add(mapOf("type" to type, "payload" to fullPayload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
             .addOnSuccessListener { toast("送信しました！") }
     }
 
@@ -559,7 +827,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.1" } catch (_: Exception) { "1.5.1" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.0" } catch (_: Exception) { "1.6.0" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

@@ -2,6 +2,7 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -57,8 +58,7 @@ class LinkerService : Service() {
     companion object {
         const val CHANNEL_ID = "linkerdroid_service"
         const val CHANNEL_ACCESS_ID = "linkerdroid_access_alert"
-        const val NOTIF_ID = 1001
-        const val NOTIF_ACCESS_ONGOING_ID = 1003
+        const val NOTIF_ID = 1001 // 通知は常にこの1件のみを切り替えて表示
         const val PORT = 8080
         const val ACTION_STOP_ALARM = "com.astetris.linkerdroid.STOP_ALARM"
         const val ACTION_START_SCREEN = "com.astetris.linkerdroid.START_SCREEN"
@@ -95,65 +95,79 @@ class LinkerService : Service() {
     override fun onCreate() {
         super.onCreate()
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        // 旧バージョンの2件目通知が残っていれば確実に消去
+        nm.cancel(1003)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW)
         )
         nm.createNotificationChannel(
-            NotificationChannel(CHANNEL_ACCESS_ID, "アクセス検知・閲覧中アラート", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "他の端末から画面共有・遠隔操作・通話でアクセスされた際に通知します"
+            NotificationChannel(CHANNEL_ACCESS_ID, "アクセス検知・状態切替通知", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "アクセスされた瞬間に常駐通知をアラート表示へ切り替えます"
                 enableVibration(true)
             }
         )
         tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) { tts?.language = Locale.JAPANESE; ttsReady = true } }
 
         WebRtcScreenHost.onAccessStateChanged = { active, viewerName, mode, viewOnly ->
-            handleAccessNotification(active, viewerName, mode, viewOnly)
+            if (active) {
+                vibrateShort(220L)
+                val lbl = WebRtcScreenHost.modeLabelForLog(mode, viewOnly)
+                mainHandler.post { Toast.makeText(this, "🔴 $viewerName が接続しました ($lbl)", Toast.LENGTH_LONG).show() }
+            } else if (viewerName.isNotBlank()) {
+                mainHandler.post { Toast.makeText(this, "✅ $viewerName との接続が終了しました", Toast.LENGTH_SHORT).show() }
+            }
+            updateSingleNotification(alertMode = active)
             auth.currentUser?.uid?.let { pushNow(it) }
         }
     }
 
-    private fun modeText(mode: String, viewOnly: Boolean): String = when (mode) {
-        "voice_call" -> "📞 音声通話中"
-        "video_call" -> "📹 ビデオ通話中"
-        else -> if (viewOnly || !WebRtcScreenHost.hostAllowRemoteControl) "👀 画面を閲覧中" else "🎮 画面閲覧・遠隔操作中"
-    }
+    private fun buildSingleNotification(alertMode: Boolean = false): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
 
-    private fun handleAccessNotification(active: Boolean, viewerName: String, mode: String, viewOnly: Boolean) {
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        if (active) {
-            val label = modeText(mode, viewOnly)
-            vibrateShort(220L)
-            mainHandler.post {
-                Toast.makeText(this, "🔴 $viewerName が接続しました ($label)", Toast.LENGTH_LONG).show()
-            }
-            val openIntent = PendingIntent.getActivity(
-                this, 20, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
-            )
+        // 1件の通知を「アクセス中」⇔「画面共有中」⇔「待機中」へ動的切替
+        if (WebRtcScreenHost.isSessionActive) {
+            val viewer = WebRtcScreenHost.activeViewerName.ifBlank { "別端末" }
+            val lbl = WebRtcScreenHost.modeLabelForLog(WebRtcScreenHost.activeSessionMode, WebRtcScreenHost.activeViewOnly)
             val kickIntent = PendingIntent.getService(
                 this, 21, Intent(this, LinkerService::class.java).apply { action = ACTION_DISCONNECT_VIEWER },
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
-            val notif = NotificationCompat.Builder(this, CHANNEL_ACCESS_ID)
-                .setContentTitle("🔴 アクセス中：$viewerName")
-                .setContentText("$label（タップで画面を開く）")
+            return NotificationCompat.Builder(this, if (alertMode) CHANNEL_ACCESS_ID else CHANNEL_ID)
+                .setContentTitle("🔴 アクセス中：$viewer")
+                .setContentText("$lbl（タップで開く）")
                 .setSmallIcon(R.drawable.ic_launcher_ld)
                 .setOngoing(true)
                 .setUsesChronometer(true)
-                .setPriority(NotificationCompat.PRIORITY_HIGH)
-                .setCategory(if (mode.endsWith("call")) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_STATUS)
+                .setOnlyAlertOnce(!alertMode)
+                .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
                 .addAction(0, "⛔ 今すぐ切断", kickIntent)
                 .build()
-            nm.notify(NOTIF_ACCESS_ONGOING_ID, notif)
-        } else {
-            nm.cancel(NOTIF_ACCESS_ONGOING_ID)
-            if (viewerName.isNotBlank()) {
-                mainHandler.post {
-                    Toast.makeText(this, "✅ $viewerName との接続が終了しました", Toast.LENGTH_SHORT).show()
-                }
-            }
         }
+
+        val ip = DeviceInfoHelper.getLocalIpAddress()
+        val lockBadge = if (AccessSecurityManager.isAccessPassEnabled(this)) "🔒パスON | " else ""
+        val title = if (WebRtcScreenHost.isCapturing) "🖥️ リンカードロイド 画面共有中" else "リンカードロイド 稼働中"
+        val body = lockBadge + if (ip.isNotEmpty()) "LAN: http://$ip:$PORT" else "オンライン待機中"
+
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setSmallIcon(R.drawable.ic_launcher_ld)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(openIntent)
+            .build()
+    }
+
+    private fun updateSingleNotification(alertMode: Boolean = false) {
+        try {
+            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(NOTIF_ID, buildSingleNotification(alertMode))
+        } catch (_: Throwable) {}
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -172,13 +186,13 @@ class LinkerService : Service() {
                 return START_STICKY
             }
             ACTION_REFRESH_FGS -> {
-                startFgs(WebRtcScreenHost.isCapturing, if (WebRtcScreenHost.isCapturing) "🖥️ 画面共有・通話待機中" else "オンライン待機中")
+                startFgs(WebRtcScreenHost.isCapturing)
                 pushNow(user.uid)
                 return START_STICKY
             }
             ACTION_STOP_SCREEN -> {
                 WebRtcScreenHost.stopCapture()
-                startFgs(false, "画面共有を停止しました")
+                startFgs(false)
                 pushNow(user.uid)
                 return START_STICKY
             }
@@ -191,8 +205,11 @@ class LinkerService : Service() {
                     @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 if (code == Activity.RESULT_OK && data != null) {
-                    startFgs(true, "🖥️ 画面共有中...")
-                    WebRtcScreenHost.startCapture(this, data) { pushNow(user.uid) }
+                    startFgs(true)
+                    WebRtcScreenHost.startCapture(this, data) {
+                        updateSingleNotification(false)
+                        pushNow(user.uid)
+                    }
                     pushNow(user.uid)
                     mainHandler.post { Toast.makeText(this, "画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
                 }
@@ -200,12 +217,12 @@ class LinkerService : Service() {
             }
         }
 
-        startFgs(WebRtcScreenHost.isCapturing, "起動中...")
+        startFgs(WebRtcScreenHost.isCapturing)
         ensureCoreStarted(user.uid, token)
         return START_STICKY
     }
 
-    private fun startFgs(includeProjection: Boolean, text: String) {
+    private fun startFgs(includeProjection: Boolean) {
         var type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -221,13 +238,13 @@ class LinkerService : Service() {
             }
         }
         try {
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), type)
+            ServiceCompat.startForeground(this, NOTIF_ID, buildSingleNotification(false), type)
         } catch (_: SecurityException) {
             val safeType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 if (includeProjection) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
                 else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
             } else 0
-            ServiceCompat.startForeground(this, NOTIF_ID, buildNotification(text), safeType)
+            ServiceCompat.startForeground(this, NOTIF_ID, buildSingleNotification(false), safeType)
         }
     }
 
@@ -271,14 +288,7 @@ class LinkerService : Service() {
                     data["lastSeen"] = FieldValue.serverTimestamp()
                     db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
                     checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
-                    val ip = data["localIp"] as? String ?: ""
-                    val prefix = when {
-                        WebRtcScreenHost.isSessionActive -> "🔴アクセス中 | "
-                        WebRtcScreenHost.isCapturing -> "🖥️共有中 | "
-                        else -> ""
-                    }
-                    val text = prefix + if (ip.isNotEmpty()) "LAN: http://$ip:$PORT" else "オンライン待機中"
-                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))
+                    updateSingleNotification(alertMode = false)
                 } catch (_: Exception) {}
                 delay(15_000)
             }
@@ -319,6 +329,16 @@ class LinkerService : Service() {
     }
 
     private fun executeCommand(uid: String, type: String, payload: Map<String, Any>) {
+        val passHash = payload["passHash"] as? String
+        val viewerName = payload["viewerName"] as? String ?: "別端末"
+
+        // webrtc_join は内部で詳細エラー返却するためここでは除外、leave/refreshも許可
+        val skipGuard = (type == "webrtc_join" || type == "webrtc_leave" || type == "refresh_status")
+        if (!skipGuard && !AccessSecurityManager.verifyAccessHash(this, passHash)) {
+            AccessSecurityManager.logAccess(this, uid, viewerName, "🔒 パスワード不一致 ($type)", "denied")
+            return
+        }
+
         when (type) {
             "webrtc_join" -> {
                 val sid = payload["sessionId"] as? String ?: return
@@ -332,17 +352,15 @@ class LinkerService : Service() {
                 val wantBgm = (payload["wantBgm"] as? Boolean) ?: true
                 val wantVoice = (payload["wantVoice"] as? Boolean) ?: false
                 val sessionMode = payload["sessionMode"] as? String ?: "screen"
-                val viewerName = payload["viewerName"] as? String ?: "別端末"
                 val viewOnly = (payload["viewOnly"] as? Boolean) ?: false
+                val camFacing = payload["camFacing"] as? String ?: "back"
                 WebRtcScreenHost.handleViewerJoin(
                     this, uid, DeviceInfoHelper.getDeviceId(this), sid,
                     shortSide, fps, priority, bitrateKbps, wantBgm, wantVoice,
-                    sessionMode, viewerName, viewOnly
+                    sessionMode, viewerName, viewOnly, passHash, camFacing
                 )
             }
-            "webrtc_leave" -> {
-                WebRtcScreenHost.handleViewerLeave(payload["sessionId"] as? String ?: "")
-            }
+            "webrtc_leave" -> WebRtcScreenHost.handleViewerLeave(payload["sessionId"] as? String ?: "")
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
             "remote_tap" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
                 val x = (payload["x"] as? Number)?.toFloat() ?: return
@@ -365,6 +383,7 @@ class LinkerService : Service() {
             }
             "open_url" -> {
                 val url = payload["url"] as? String ?: return
+                AccessSecurityManager.logAccess(this, uid, viewerName, "🌐 URLを開く", "exec")
                 mainHandler.post { try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: Exception) {} }
             }
             "set_clipboard" -> {
@@ -399,12 +418,16 @@ class LinkerService : Service() {
                 audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, key))
                 audio.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, key))
             }
-            "find_device_start" -> startFindAlarm()
+            "find_device_start" -> {
+                AccessSecurityManager.logAccess(this, uid, viewerName, "🚨 端末を探す（鳴動）", "exec")
+                startFindAlarm()
+            }
             "find_device_stop" -> stopFindAlarm()
             "refresh_status" -> pushNow(uid)
             "speak_text" -> { val t = payload["text"] as? String ?: return; if (ttsReady) tts?.speak(t, TextToSpeech.QUEUE_FLUSH, null, "ld_tts") }
             "camera_snap" -> {
                 if (CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)) return
+                AccessSecurityManager.logAccess(this, uid, viewerName, "📸 遠隔シャッター撮影", "exec")
                 val useFront = payload["facing"] == "front"; val flash = payload["flash"] == true
                 scope.launch {
                     val jpg = RemoteCameraHelper.captureJpeg(this@LinkerService, useFront, flash, 640) ?: return@launch
@@ -416,6 +439,7 @@ class LinkerService : Service() {
             }
             "record_audio" -> {
                 if (CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)) return
+                AccessSecurityManager.logAccess(this, uid, viewerName, "🎙️ 周囲録音", "exec")
                 val sec = ((payload["seconds"] as? Number)?.toInt() ?: 5).coerceIn(3, 20)
                 scope.launch { recordAndUploadAudio(uid, sec) }
             }
@@ -505,16 +529,10 @@ class LinkerService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun buildNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("リンカードロイド 稼働中").setContentText(text).setSmallIcon(R.drawable.ic_launcher_ld).setOngoing(true)
-        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        .build()
-
     override fun onDestroy() {
         isRunning = false
         WebRtcScreenHost.onAccessStateChanged = null
         WebRtcScreenHost.stopCapture()
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ACCESS_ONGOING_ID)
         stopFindAlarm()
         cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->

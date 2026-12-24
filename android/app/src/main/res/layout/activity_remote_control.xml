@@ -7,28 +7,25 @@
 
     <!-- 上部バー -->
     <LinearLayout
-        android:id="@+id/rcTopBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#111A2E"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:padding="5dp">
+        android:padding="6dp">
 
-        <Button android:id="@+id/btnRcClose" android:layout_width="wrap_content" android:layout_height="34dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="←" android:textSize="13sp" />
+        <Button android:id="@+id/btnRcClose" android:layout_width="wrap_content" android:layout_height="36dp" android:text="← 戻る" android:textSize="11sp" />
 
         <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="6dp" android:layout_weight="1" android:orientation="vertical">
-            <TextView android:id="@+id/txtRcTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="遠隔操作" android:textColor="#38BDF8" android:textSize="12sp" android:textStyle="bold" />
-            <TextView android:id="@+id/txtRcStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="接続設定を選んで開始" android:textColor="#94A3B8" android:textSize="10sp" />
+            <TextView android:id="@+id/txtRcTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:ellipsize="end" android:maxLines="1" android:text="遠隔操作" android:textColor="#38BDF8" android:textSize="13sp" android:textStyle="bold" />
+            <TextView android:id="@+id/txtRcStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="接続設定を選んで開始" android:textColor="#94A3B8" android:textSize="11sp" />
         </LinearLayout>
 
-        <Button android:id="@+id/btnRcRotate" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="3dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="🔄" android:textSize="12sp" />
-        <Button android:id="@+id/btnRcFullscreen" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="3dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="⛶" android:textSize="13sp" />
-        <Button android:id="@+id/btnRcOpenSetup" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="3dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="⚙️" android:textSize="12sp" />
-        <Button android:id="@+id/btnRcReconnect" android:layout_width="wrap_content" android:layout_height="34dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="↻" android:textSize="14sp" />
+        <Button android:id="@+id/btnRcOpenSetup" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginEnd="4dp" android:text="⚙️ 設定" android:textSize="11sp" />
+        <Button android:id="@+id/btnRcReconnect" android:layout_width="wrap_content" android:layout_height="36dp" android:text="🔄" android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- 映像エリア + PiP + 全画面解除ボタン + 設定パネル -->
+    <!-- 映像エリア -->
     <FrameLayout
         android:id="@+id/screenContainer"
         android:layout_width="match_parent"
@@ -50,22 +47,6 @@
             android:layout_margin="10dp"
             android:visibility="gone" />
 
-        <!-- 全画面モード時のメニュー復帰ボタン -->
-        <Button
-            android:id="@+id/btnExitFullscreen"
-            android:layout_width="wrap_content"
-            android:layout_height="32dp"
-            android:layout_gravity="top|start"
-            android:layout_margin="8dp"
-            android:alpha="0.72"
-            android:backgroundTint="#0F172A"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="▼ バー表示"
-            android:textColor="#38BDF8"
-            android:textSize="11sp"
-            android:visibility="gone" />
-
         <TextView
             android:id="@+id/txtRcHint"
             android:layout_width="wrap_content"
@@ -79,7 +60,7 @@
             android:textSize="13sp"
             android:visibility="gone" />
 
-        <!-- 接続前 品質・モード・通話設定パネル -->
+        <!-- 接続前設定パネル（画面共有モード時） -->
         <ScrollView
             android:id="@+id/setupOverlay"
             android:layout_width="match_parent"
@@ -145,24 +126,55 @@
         </ScrollView>
     </FrameLayout>
 
-    <!-- 通話・BGM・閲覧・キーボード切替バー -->
+    <!-- リアルタイムカメラ専用バー（camera_live時のみ表示） -->
     <LinearLayout
-        android:id="@+id/rcLiveBar"
+        android:id="@+id/cameraLiveBars"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#0F172A"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp"
+        android:visibility="gone">
+
+        <Button
+            android:id="@+id/btnCamLiveFlip"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:text="🔄 前後切替"
+            android:textSize="13sp" />
+
+        <Button
+            android:id="@+id/btnCamLiveSnap"
+            android:layout_width="0dp"
+            android:layout_height="46dp"
+            android:layout_weight="1.5"
+            android:backgroundTint="#F59E0B"
+            android:text="📸 シャッター保存"
+            android:textColor="#1F1202"
+            android:textSize="14sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- 通話・BGM・閲覧切替ツールバー -->
+    <LinearLayout
+        android:id="@+id/liveCallToolbar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#0F172A"
         android:orientation="horizontal"
         android:padding="4dp">
 
-        <Button android:id="@+id/btnLiveMode" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="🎮操作" android:textSize="10sp" />
-        <Button android:id="@+id/btnLiveBgm" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="🔊BGM" android:textSize="10sp" />
-        <Button android:id="@+id/btnLiveMic" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="🎤静音" android:textSize="10sp" />
-        <Button android:id="@+id/btnLiveCam" android:layout_width="0dp" android:layout_height="34dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:minWidth="0dp" android:paddingHorizontal="4dp" android:text="📷OFF" android:textSize="10sp" />
-        <Button android:id="@+id/btnLiveCamFlip" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginEnd="3dp" android:minWidth="0dp" android:paddingHorizontal="7dp" android:text="🔄" android:textSize="11sp" android:visibility="gone" />
-        <Button android:id="@+id/btnToggleTextBar" android:layout_width="wrap_content" android:layout_height="34dp" android:minWidth="0dp" android:paddingHorizontal="8dp" android:text="⌨️" android:textSize="12sp" />
+        <Button android:id="@+id/btnLiveMode" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="🎮操作" android:textSize="11sp" />
+        <Button android:id="@+id/btnLiveBgm" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="🔊BGM" android:textSize="11sp" />
+        <Button android:id="@+id/btnLiveMic" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="🎤静音" android:textSize="11sp" />
+        <Button android:id="@+id/btnLiveCam" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="📷OFF" android:textSize="11sp" />
+        <Button android:id="@+id/btnLiveCamFlip" android:layout_width="wrap_content" android:layout_height="36dp" android:text="🔄" android:textSize="11sp" android:visibility="gone" />
     </LinearLayout>
 
-    <!-- 遠隔操作＆音量バー（見るだけモード時は非表示） -->
+    <!-- 遠隔操作バー -->
     <LinearLayout
         android:id="@+id/rcControlBars"
         android:layout_width="match_parent"
@@ -170,28 +182,20 @@
         android:background="#111A2E"
         android:orientation="vertical">
 
-        <LinearLayout
-            android:id="@+id/rcTextBar"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="horizontal"
-            android:paddingHorizontal="8dp"
-            android:paddingTop="4dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:paddingHorizontal="8dp" android:paddingTop="4dp">
             <Button android:id="@+id/btnRcVolDown" android:layout_width="44dp" android:layout_height="38dp" android:layout_marginEnd="4dp" android:padding="0dp" android:text="🔉" android:textSize="14sp" />
             <Button android:id="@+id/btnRcVolUp" android:layout_width="44dp" android:layout_height="38dp" android:layout_marginEnd="6dp" android:padding="0dp" android:text="🔊" android:textSize="14sp" />
-            <EditText android:id="@+id/editRcInput" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:hint="相手の入力欄へ文字を送信..." android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="12sp" />
-            <Button android:id="@+id/btnRcSendText" android:layout_width="wrap_content" android:layout_height="36dp" android:layout_marginStart="6dp" android:minWidth="0dp" android:paddingHorizontal="12dp" android:text="入力" android:textSize="11sp" />
+            <EditText android:id="@+id/editRcInput" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:hint="相手の入力欄へ文字を送信..." android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
+            <Button android:id="@+id/btnRcSendText" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginStart="6dp" android:text="入力" android:textSize="12sp" />
         </LinearLayout>
 
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:padding="4dp">
-            <Button android:id="@+id/btnNavBack" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="◀" android:textSize="13sp" />
-            <Button android:id="@+id/btnNavHome" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="⬤" android:textSize="12sp" />
-            <Button android:id="@+id/btnNavRecents" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="▢" android:textSize="12sp" />
-            <Button android:id="@+id/btnNavNotif" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="🔔" android:textSize="12sp" />
-            <Button android:id="@+id/btnVolDown" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="🔉" android:textSize="13sp" />
-            <Button android:id="@+id/btnVolUp" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="🔊" android:textSize="13sp" />
-            <Button android:id="@+id/btnNavWake" android:layout_width="0dp" android:layout_height="36dp" android:layout_marginEnd="2dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="💡" android:textSize="12sp" />
-            <Button android:id="@+id/btnNavLock" android:layout_width="0dp" android:layout_height="36dp" android:layout_weight="1" android:minWidth="0dp" android:padding="0dp" android:text="🔒" android:textSize="12sp" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:padding="5dp">
+            <Button android:id="@+id/btnNavBack" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="◀" android:textSize="13sp" />
+            <Button android:id="@+id/btnNavHome" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="⬤" android:textSize="13sp" />
+            <Button android:id="@+id/btnNavRecents" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="▢" android:textSize="13sp" />
+            <Button android:id="@+id/btnNavNotif" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="🔔" android:textSize="13sp" />
+            <Button android:id="@+id/btnNavWake" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="3dp" android:layout_weight="1" android:text="💡" android:textSize="13sp" />
+            <Button android:id="@+id/btnNavLock" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:text="🔒" android:textSize="13sp" />
         </LinearLayout>
     </LinearLayout>
 </LinearLayout>

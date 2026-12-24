@@ -78,9 +78,12 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.1" } catch (_: Exception) { "1.5.1" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.0" } catch (_: Exception) { "1.6.0" }
         val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         val dndOk = try { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted } catch (_: Exception) { false }
+
+        val passEnabled = AccessSecurityManager.isAccessPassEnabled(context)
+        val passHash = if (passEnabled) AccessSecurityManager.getAccessPassHash(context) else ""
 
         return hashMapOf(
             "name" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -113,6 +116,8 @@ object DeviceInfoHelper {
             "lastVolumeError" to RemoteVolumeHelper.lastError,
             "hostBgmEnabled" to WebRtcScreenHost.hostBgmEnabled,
             "hostAllowRemote" to WebRtcScreenHost.hostAllowRemoteControl,
+            "accessPassEnabled" to passEnabled,
+            "accessPassHash" to passHash,
             "isBeingViewed" to WebRtcScreenHost.isSessionActive,
             "activeViewerName" to WebRtcScreenHost.activeViewerName,
             "activeSessionMode" to WebRtcScreenHost.activeSessionMode,
