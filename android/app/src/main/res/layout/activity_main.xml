@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.5.0 通話・ビデ通・許可確認・アクセス通知"
+            android:text="LinkerDroid v1.5.1 音量操作修正・通話対応"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -149,6 +149,7 @@
                     <Button android:id="@+id/btnAccessPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#10B981" android:text="👆 遠隔操作（ユーザー補助）を許可" android:textColor="#042014" />
                     <Button android:id="@+id/btnCamMicPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📷 カメラ＆マイク権限を許可（通話・BGM用）" />
                     <Button android:id="@+id/btnNotifAccess" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🔔 通知アクセス権限を開く" />
+                    <Button android:id="@+id/btnDndPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🔕 音量・マナー制御権限を許可（着信音用）" />
                     <Button android:id="@+id/btnStoragePerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📁 全ファイルアクセス権限を許可" />
                     <Button android:id="@+id/btnPushClipboard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📋 クリップボードを他端末へ送信" />
                     <Button android:id="@+id/btnOpenWeb" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🌐 LinkerDroid Web を開く" />
@@ -191,6 +192,17 @@
                         <Button android:id="@+id/btnCtrlPrev" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="⏮" />
                         <Button android:id="@+id/btnCtrlPlay" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginHorizontal="6dp" android:layout_weight="1" android:text="⏯ 再生" />
                         <Button android:id="@+id/btnCtrlNext" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="⏭" />
+                    </LinearLayout>
+                    
+                    <TextView android:id="@+id/txtTargetVol" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:text="🔊 メディア: -- / 🔔 着信: --" android:textColor="#38BDF8" android:textSize="12sp" android:textStyle="bold" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnCtrlVolDown" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="🔉 音-" android:textSize="12sp" />
+                        <Button android:id="@+id/btnCtrlVolUp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="🔊 音+" android:textSize="12sp" />
+                        <Button android:id="@+id/btnCtrlVolMute" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🔇 消音" android:textSize="12sp" />
+                    </LinearLayout>
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnCtrlRingDown" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="4dp" android:layout_weight="1" android:text="🔕 着信-" android:textSize="12sp" />
+                        <Button android:id="@+id/btnCtrlRingUp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="🔔 着信+" android:textSize="12sp" />
                     </LinearLayout>
                     <EditText android:id="@+id/editCtrlText" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:hint="送るテキスト / URL / 読み上げ文..." android:textColor="#FFFFFF" android:textColorHint="#64748B" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">

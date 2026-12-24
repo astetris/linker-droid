@@ -454,6 +454,12 @@ class RemoteControlActivity : AppCompatActivity() {
             Toast.makeText(this, "画面点灯コマンド送信", Toast.LENGTH_SHORT).show()
         }
 
+        findViewById<Button>(R.id.btnRcVolDown).setOnClickListener {
+            sendControl(JSONObject().put("type", "vol_adjust").put("stream", "media").put("dir", "down"), "adjust_volume", mapOf("stream" to "media", "dir" to "down"))
+        }
+        findViewById<Button>(R.id.btnRcVolUp).setOnClickListener {
+            sendControl(JSONObject().put("type", "vol_adjust").put("stream", "media").put("dir", "up"), "adjust_volume", mapOf("stream" to "media", "dir" to "up"))
+        }
         val editInput = findViewById<EditText>(R.id.editRcInput)
         findViewById<Button>(R.id.btnRcSendText).setOnClickListener {
             if (!isControlActive()) return@setOnClickListener

@@ -380,10 +380,14 @@ class LinkerService : Service() {
                 mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
             }
             "set_volume" -> {
-                val stream = if (payload["stream"] == "ring") AudioManager.STREAM_RING else AudioManager.STREAM_MUSIC
+                val stream = payload["stream"] as? String ?: "media"
                 val level = (payload["level"] as? Number)?.toInt() ?: return
-                try { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).setStreamVolume(stream, level, 0) } catch (_: Exception) {}
-                pushNow(uid)
+                RemoteVolumeHelper.setVolume(this, stream, level) { pushNow(uid) }
+            }
+            "adjust_volume" -> {
+                val stream = payload["stream"] as? String ?: "media"
+                val dir = payload["dir"] as? String ?: "up"
+                RemoteVolumeHelper.adjustVolume(this, stream, dir) { pushNow(uid) }
             }
             "media_control" -> {
                 val key = when (payload["action"]) {

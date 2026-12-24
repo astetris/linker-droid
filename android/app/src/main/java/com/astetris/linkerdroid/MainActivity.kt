@@ -61,7 +61,8 @@ class MainActivity : AppCompatActivity() {
         val localIp: String, val serverPort: Int, val serverToken: String,
         val online: Boolean, val screenSharing: Boolean, val remoteControlReady: Boolean,
         val permCamera: Boolean, val permMic: Boolean, val permNotifListener: Boolean,
-        val permPostNotif: Boolean, val permStorage: Boolean,
+        val permPostNotif: Boolean, val permStorage: Boolean, val permDndPolicy: Boolean,
+        val volMedia: Int, val volMediaMax: Int, val volRing: Int, val volRingMax: Int, val lastVolumeError: String,
         val hostBgmEnabled: Boolean, val hostAllowRemote: Boolean,
         val isBeingViewed: Boolean, val activeViewerName: String, val activeSessionMode: String,
         val appVersion: String
@@ -99,6 +100,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var spinnerDevices: Spinner
     private lateinit var txtTargetInfo: TextView
     private lateinit var txtTargetPerms: TextView
+    private lateinit var txtTargetVol: TextView
     private lateinit var imgLastSnap: ImageView
     private lateinit var txtRecentNotifs: TextView
 
@@ -155,6 +157,7 @@ class MainActivity : AppCompatActivity() {
         spinnerDevices = findViewById(R.id.spinnerDevices)
         txtTargetInfo = findViewById(R.id.txtTargetInfo)
         txtTargetPerms = findViewById(R.id.txtTargetPerms)
+        txtTargetVol = findViewById(R.id.txtTargetVol)
         imgLastSnap = findViewById(R.id.imgLastSnap)
         txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
 
@@ -254,6 +257,13 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("設定を開く") { _, _ -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
                 .setNegativeButton("キャンセル", null).show()
         }
+        findViewById<Button>(R.id.btnDndPerm).setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            } catch (_: Exception) {
+                toast("設定画面を開けませんでした")
+            }
+        }
         findViewById<Button>(R.id.btnStoragePerm).setOnClickListener {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 if (!Environment.isExternalStorageManager()) startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply { data = Uri.parse("package:$packageName") })
@@ -287,6 +297,11 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnCtrlPrev).setOnClickListener { sendToTarget("media_control", mapOf("action" to "prev")) }
         findViewById<Button>(R.id.btnCtrlPlay).setOnClickListener { sendToTarget("media_control", mapOf("action" to "play_pause")) }
         findViewById<Button>(R.id.btnCtrlNext).setOnClickListener { sendToTarget("media_control", mapOf("action" to "next")) }
+        findViewById<Button>(R.id.btnCtrlVolDown).setOnClickListener { sendToTarget("adjust_volume", mapOf("stream" to "media", "dir" to "down")) }
+        findViewById<Button>(R.id.btnCtrlVolUp).setOnClickListener { sendToTarget("adjust_volume", mapOf("stream" to "media", "dir" to "up")) }
+        findViewById<Button>(R.id.btnCtrlVolMute).setOnClickListener { sendToTarget("adjust_volume", mapOf("stream" to "media", "dir" to "mute")) }
+        findViewById<Button>(R.id.btnCtrlRingDown).setOnClickListener { sendToTarget("adjust_volume", mapOf("stream" to "ring", "dir" to "down")) }
+        findViewById<Button>(R.id.btnCtrlRingUp).setOnClickListener { sendToTarget("adjust_volume", mapOf("stream" to "ring", "dir" to "up")) }
 
         val editCtrlText = findViewById<EditText>(R.id.editCtrlText)
         findViewById<Button>(R.id.btnCtrlToast).setOnClickListener { sendToTarget("toast_vibrate", mapOf("text" to editCtrlText.text.toString().trim().ifEmpty { "LinkerDroid!" })); editCtrlText.setText("") }
@@ -463,12 +478,18 @@ class MainActivity : AppCompatActivity() {
                     permNotifListener = d.getBoolean("permNotifListener") == true,
                     permPostNotif = d.getBoolean("permPostNotif") == true,
                     permStorage = d.getBoolean("permStorage") == true,
+                    permDndPolicy = d.getBoolean("permDndPolicy") == true,
+                    volMedia = (d.getLong("volMedia") ?: 0L).toInt(),
+                    volMediaMax = (d.getLong("volMediaMax") ?: 15L).toInt(),
+                    volRing = (d.getLong("volRing") ?: 0L).toInt(),
+                    volRingMax = (d.getLong("volRingMax") ?: 7L).toInt(),
+                    lastVolumeError = d.getString("lastVolumeError") ?: "",
                     hostBgmEnabled = d.getBoolean("hostBgmEnabled") != false,
                     hostAllowRemote = d.getBoolean("hostAllowRemote") != false,
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.5.0"
+                    appVersion = d.getString("appVersion") ?: "1.5.1"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -505,11 +526,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSelectedTargetText() {
         val t = currentTarget() ?: run {
-            txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
+            val volErr = if (t.lastVolumeError.isNotBlank()) "\n⚠️ ${t.lastVolumeError}" else ""
+        txtTargetVol.text = "🔊 メディア: ${t.volMedia}/${t.volMediaMax} ｜ 🔔 着信: ${t.volRing}/${t.volRingMax}$volErr"
+        txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
             txtTargetPerms.text = "端末未選択"
+            txtTargetVol.text = "🔊 メディア: -- / 🔔 着信: --"
             return
         }
         val activeLine = if (t.isBeingViewed) "\n🔴 現在アクセス中: ${t.activeViewerName} (${t.activeSessionMode})" else ""
+        val volErr = if (t.lastVolumeError.isNotBlank()) "\n⚠️ ${t.lastVolumeError}" else ""
+        txtTargetVol.text = "🔊 メディア: ${t.volMedia}/${t.volMediaMax} ｜ 🔔 着信: ${t.volRing}/${t.volRingMax}$volErr"
         txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})$activeLine"
 
         txtTargetPerms.text = buildString {
@@ -518,7 +544,8 @@ class MainActivity : AppCompatActivity() {
             append("🎤 マイク権限：${okMark(t.permMic)} / 🔊 BGM送信:${if (t.hostBgmEnabled) "ON" else "OFF"}\n")
             append("📷 カメラ権限：${okMark(t.permCamera)}\n")
             append("🔔 通知連携：${okMark(t.permNotifListener)} / 通知表示：${okMark(t.permPostNotif)}\n")
-            append("📁 全ファイルアクセス：${okMark(t.permStorage)}")
+            append("📁 全ファイルアクセス：${okMark(t.permStorage)}\n")
+            append("🔕 音量/マナー制御権限：${okMark(t.permDndPolicy)}")
         }
     }
 
@@ -534,7 +561,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.0" } catch (_: Exception) { "1.5.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.1" } catch (_: Exception) { "1.5.1" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

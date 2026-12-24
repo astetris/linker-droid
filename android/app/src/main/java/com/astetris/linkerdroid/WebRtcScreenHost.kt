@@ -726,6 +726,8 @@ object WebRtcScreenHost {
                     }
                 }
                 "wake" -> wakeScreen(ctx)
+                "vol_adjust" -> RemoteVolumeHelper.adjustVolume(ctx, j.optString("stream", "media"), j.optString("dir", "up"))
+                "set_volume" -> RemoteVolumeHelper.setVolume(ctx, j.optString("stream", "media"), j.optInt("level", 5))
             }
         } catch (_: Throwable) {}
     }
