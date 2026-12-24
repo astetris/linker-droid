@@ -1015,3 +1015,25 @@ refreshWebCallUi();
   if ($("volRingDownBtn")) $("volRingDownBtn").onclick = () => stepSend("ring", -1, rr, $("volRingVal"));
   if ($("volRingUpBtn")) $("volRingUpBtn").onclick = () => stepSend("ring", +1, rr, $("volRingVal"));
 })();
+
+// ===== v1.5.1 遠隔操作画面の音量ボタン修正 =====
+(function bindRemoteTabVolumeButtons() {
+  const sendRemoteVol = (dir, label) => {
+    const d = typeof getSelectedDevice === "function" ? getSelectedDevice() : null;
+    if (!d) return showToast("端末を選択してください");
+    if (typeof sendWebRtcControl === "function") {
+      sendWebRtcControl(
+        { type: "vol_adjust", stream: "media", dir },
+        "adjust_volume",
+        { stream: "media", dir }
+      );
+    } else if (typeof sendCommand === "function") {
+      sendCommand("adjust_volume", { stream: "media", dir }, true);
+    }
+    showToast(label + " を送信しました");
+  };
+  const downBtn = $("webVolDown");
+  const upBtn = $("webVolUp");
+  if (downBtn) downBtn.onclick = () => sendRemoteVol("down", "🔉 音量-");
+  if (upBtn) upBtn.onclick = () => sendRemoteVol("up", "🔊 音量+");
+})();
