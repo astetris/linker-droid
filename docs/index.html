@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.4.5 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.5.0 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -112,7 +112,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.4.5</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.5.0</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -135,7 +135,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.4.5</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.5.0</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -172,7 +172,7 @@
     <section id="tab-dashboard" class="tab-panel">
       <div id="noDeviceNotice" class="card hidden">
         <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.4.5」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+        <p class="muted">Android版「リンカードロイド v1.5.0」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
           <button class="primary mt">📦 最新APKをダウンロード</button>
         </a>
@@ -190,6 +190,7 @@
           <div class="bar"><div id="barRam" style="width:0%"></div></div>
           <div class="stat-row mt"><span>Wi-Fi / IP</span><span id="stNet">--</span></div>
           <div class="stat-row"><span>画面共有 / 遠隔操作</span><span id="stRemoteCaps">--</span></div>
+          <div id="stPermGrid" class="item mt" style="font-size:0.8rem;line-height:1.65">許可状況を読み込み中...</div>
         </div>
 
         <div class="card">
@@ -264,7 +265,9 @@
             <button id="webBgmToggle" class="sm">🔊 BGM:ON</button>
             <button id="webMicToggle" class="sm">🎤 マイク:OFF</button>
             <button id="webCamToggle" class="sm">📷 カメラ:OFF</button>
-            <button id="webRtcStartBtn" class="primary">🚀 この設定で接続</button>
+            <button id="webVoiceCallBtn" style="background:var(--success);color:#042014;border:none">📞 音声通話</button>
+            <button id="webVideoCallBtn" style="background:#a855f7;color:#fff;border:none">📹 ビデオ通話</button>
+            <button id="webRtcStartBtn" class="primary">🖥️ 画面共有に接続</button>
             <button id="webFullscreenBtn" class="sm">⛶ 全画面</button>
             <button id="webRtcStopBtn" class="danger">⏹ 切断</button>
           </div>
@@ -461,6 +464,6 @@
     </section>
   </div>
 </div>
-<script type="module" src="app.js?v=1.4.5"></script>
+<script type="module" src="app.js?v=1.5.0"></script>
 </body>
 </html>
