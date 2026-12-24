@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.4.5.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.5.0.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.4.5.apk
+          path: LinkerDroid-v1.5.0.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.4.5
-          name: LinkerDroid v1.4.5 (通知クイックボタン・音量操作・横画面対応)
-          body: リンカードロイド v1.4.5（通知バーから遠隔タッチ禁止/BGM切替/共有終了・操作画面での音量操作・ホスト＆操作側の横画面＆全画面対応）
-          files: LinkerDroid-v1.4.5.apk
+          tag_name: v1.5.0
+          name: LinkerDroid v1.5.0 (通話・ビデ通・許可状況・アクセス検知通知)
+          body: リンカードロイド v1.5.0（画面共有なしの音声通話＆ビデオ通話・相手スマホの権限一覧表示・アクセス検知＆閲覧中ずっと分かる通知＋強制切断ボタン）
+          files: LinkerDroid-v1.5.0.apk

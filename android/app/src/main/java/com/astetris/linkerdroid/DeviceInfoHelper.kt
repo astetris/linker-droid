@@ -1,9 +1,11 @@
 package com.astetris.linkerdroid
 
+import android.Manifest
 import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
@@ -11,6 +13,7 @@ import android.os.Build
 import android.os.Environment
 import android.os.StatFs
 import android.provider.Settings
+import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
@@ -37,6 +40,22 @@ object DeviceInfoHelper {
         return ""
     }
 
+    private fun hasPerm(ctx: Context, p: String): Boolean =
+        ContextCompat.checkSelfPermission(ctx, p) == PackageManager.PERMISSION_GRANTED
+
+    private fun isNotifListenerEnabled(ctx: Context): Boolean {
+        val enabled = Settings.Secure.getString(ctx.contentResolver, "enabled_notification_listeners") ?: return false
+        return enabled.contains(ctx.packageName)
+    }
+
+    private fun hasStoragePerm(ctx: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            hasPerm(ctx, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
     @Suppress("DEPRECATION")
     fun collectStatus(context: Context, port: Int, token: String): Map<String, Any> {
         val batIntent = context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
@@ -58,7 +77,8 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.4.5" } catch (_: Exception) { "1.4.5" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.5.0" } catch (_: Exception) { "1.5.0" }
+        val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
 
         return hashMapOf(
             "name" to "${Build.MANUFACTURER} ${Build.MODEL}",
@@ -82,6 +102,16 @@ object DeviceInfoHelper {
             "volRingMax" to audio.getStreamMaxVolume(AudioManager.STREAM_RING),
             "screenSharing" to WebRtcScreenHost.isCapturing,
             "remoteControlReady" to (LinkerAccessibilityService.instance != null),
+            "permCamera" to hasPerm(context, Manifest.permission.CAMERA),
+            "permMic" to hasPerm(context, Manifest.permission.RECORD_AUDIO),
+            "permNotifListener" to isNotifListenerEnabled(context),
+            "permPostNotif" to postNotifOk,
+            "permStorage" to hasStoragePerm(context),
+            "hostBgmEnabled" to WebRtcScreenHost.hostBgmEnabled,
+            "hostAllowRemote" to WebRtcScreenHost.hostAllowRemoteControl,
+            "isBeingViewed" to WebRtcScreenHost.isSessionActive,
+            "activeViewerName" to WebRtcScreenHost.activeViewerName,
+            "activeSessionMode" to WebRtcScreenHost.activeSessionMode,
             "online" to true
         )
     }

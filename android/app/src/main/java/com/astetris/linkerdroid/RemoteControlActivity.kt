@@ -2,9 +2,7 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
@@ -24,9 +22,6 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FieldValue
@@ -67,11 +62,8 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var txtHint: TextView
     private lateinit var setupOverlay: ScrollView
     private lateinit var txtSetupSummary: TextView
-    private lateinit var rcTopBar: LinearLayout
-    private lateinit var rcLiveBar: LinearLayout
     private lateinit var rcControlBars: LinearLayout
-    private lateinit var rcTextBar: LinearLayout
-    private lateinit var btnExitFullscreen: Button
+    private lateinit var btnOpenSetup: Button
 
     private lateinit var btnSessionControl: Button
     private lateinit var btnSessionViewOnly: Button
@@ -95,6 +87,10 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var btnLiveCamFlip: Button
 
     private var targetId = ""
+    private var targetName = "Android"
+    private var sessionMode = "screen" // "screen" | "voice_call" | "video_call"
+    private var activeSessionId = ""
+
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
     private var bgmChannel: DataChannel? = null
@@ -112,8 +108,6 @@ class RemoteControlActivity : AppCompatActivity() {
     private var hostAllowsRemote = true
     private var hostCamVisible = false
     private var pipExpanded = false
-    private var isFullscreenUi = false
-    private var showTextBar = true
 
     private var bgmEnabled = true
     private var micEnabled = false
@@ -133,10 +127,13 @@ class RemoteControlActivity : AppCompatActivity() {
     private var videoH = 0
     private var prevBytes = 0L
     private var prevStatsTime = 0L
+    private var callStartedAt = 0L
 
     private var downX = 0f; private var downY = 0f
     private var downRx = 0f; private var downRy = 0f
     private var downTime = 0L
+
+    private fun isCallOnly() = sessionMode == "voice_call" || sessionMode == "video_call"
 
     private val callGuardRunnable = object : Runnable {
         override fun run() {
@@ -151,8 +148,11 @@ class RemoteControlActivity : AppCompatActivity() {
                         try { viewerCamSender?.setTrack(null, false) } catch (_: Throwable) {}
                         try { viewerAudioTrack?.setEnabled(false) } catch (_: Throwable) {}
                         sendControl(JSONObject().put("type", "viewer_cam").put("enabled", false), null, emptyMap())
-                        Toast.makeText(this@RemoteControlActivity, "📞 通話中のためマイク・カメラを自動停止しました", Toast.LENGTH_SHORT).show()
-                        if (hadVoice && peerConnection != null) {
+                        Toast.makeText(this@RemoteControlActivity, "📞 他アプリ通話中のため自動停止しました", Toast.LENGTH_SHORT).show()
+                        if (isCallOnly()) {
+                            finish()
+                            return
+                        } else if (hadVoice && peerConnection != null) {
                             ownVoiceActive = false
                             startWebRtcSession()
                         }
@@ -169,6 +169,17 @@ class RemoteControlActivity : AppCompatActivity() {
         override fun run() {
             val pc = peerConnection ?: return
             try {
+                if (sessionMode == "voice_call" && callStartedAt > 0L) {
+                    val sec = (System.currentTimeMillis() - callStartedAt) / 1000L
+                    val mm = sec / 60; val ss = sec % 60
+                    runOnUiThread {
+                        txtStatus.text = String.format(Locale.US, "📞 通話中 %02d:%02d", mm, ss)
+                        txtHint.visibility = View.VISIBLE
+                        txtHint.text = String.format(Locale.US, "📞 音声通話中\n%s\n\n%02d:%02d", targetName, mm, ss)
+                    }
+                    mainHandler.postDelayed(this, 1000L)
+                    return
+                }
                 pc.getStats { report ->
                     var bestW = 0; var bestH = 0; var bestFps = 0; var bestBytes = 0L
                     for (st in report.statsMap.values) {
@@ -195,9 +206,12 @@ class RemoteControlActivity : AppCompatActivity() {
                     if (bestW > 0 && bestH > 0) {
                         runOnUiThread {
                             txtHint.visibility = View.GONE
-                            val tag = if (isControlActive()) "🎮" else "👀"
-                            val callTag = if (externalCallBlocked) "📞" else ""
-                            txtStatus.text = String.format(Locale.US, "%s%s %dx%d | %dfps | %.1fMbps", tag, callTag, bestW, bestH, bestFps, mbps)
+                            val tag = when {
+                                sessionMode == "video_call" -> "📹"
+                                isControlActive() -> "🎮"
+                                else -> "👀"
+                            }
+                            txtStatus.text = String.format(Locale.US, "%s %dx%d | %dfps | %.1fMbps", tag, bestW, bestH, bestFps, mbps)
                             updateSurfaceLayout()
                         }
                     }
@@ -215,7 +229,8 @@ class RemoteControlActivity : AppCompatActivity() {
         setContentView(R.layout.activity_remote_control)
 
         targetId = intent.getStringExtra("deviceId") ?: ""
-        val targetName = intent.getStringExtra("deviceName") ?: "Android"
+        targetName = intent.getStringExtra("deviceName") ?: "Android"
+        sessionMode = intent.getStringExtra("sessionMode") ?: "screen"
 
         screenContainer = findViewById(R.id.screenContainer)
         surfaceView = findViewById(R.id.surfaceRemoteScreen)
@@ -224,13 +239,15 @@ class RemoteControlActivity : AppCompatActivity() {
         txtHint = findViewById(R.id.txtRcHint)
         setupOverlay = findViewById(R.id.setupOverlay)
         txtSetupSummary = findViewById(R.id.txtSetupSummary)
-        rcTopBar = findViewById(R.id.rcTopBar)
-        rcLiveBar = findViewById(R.id.rcLiveBar)
         rcControlBars = findViewById(R.id.rcControlBars)
-        rcTextBar = findViewById(R.id.rcTextBar)
-        btnExitFullscreen = findViewById(R.id.btnExitFullscreen)
-        showTextBar = (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
-        findViewById<TextView>(R.id.txtRcTitle).text = "🖥️ $targetName"
+        btnOpenSetup = findViewById(R.id.btnRcOpenSetup)
+
+        val titlePrefix = when (sessionMode) {
+            "voice_call" -> "📞"
+            "video_call" -> "📹"
+            else -> "🖥️"
+        }
+        findViewById<TextView>(R.id.txtRcTitle).text = "$titlePrefix $targetName"
 
         btnSessionControl = findViewById(R.id.btnSessionControl)
         btnSessionViewOnly = findViewById(R.id.btnSessionViewOnly)
@@ -261,13 +278,23 @@ class RemoteControlActivity : AppCompatActivity() {
         bgmEnabled = prefs.getBoolean("bgmEnabled", true)
         externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
 
+        if (isCallOnly()) {
+            bgmEnabled = false
+            micEnabled = true
+            camEnabled = (sessionMode == "video_call")
+            viewOnlyMode = true
+            btnOpenSetup.visibility = View.GONE
+            btnLiveMode.visibility = View.GONE
+            btnLiveBgm.visibility = View.GONE
+        }
+
         WebRtcCore.ensureInit(this)
         val eglCtx = WebRtcCore.eglBase(this).eglBaseContext
 
         surfaceView.init(eglCtx, object : RendererCommon.RendererEvents {
             override fun onFirstFrameRendered() {
                 runOnUiThread {
-                    txtHint.visibility = View.GONE
+                    if (sessionMode != "voice_call") txtHint.visibility = View.GONE
                     txtStatus.text = "🟢 映像受信開始！"
                     updateSurfaceLayout()
                 }
@@ -364,7 +391,9 @@ class RemoteControlActivity : AppCompatActivity() {
             micEnabled = !micEnabled
             refreshLiveBars()
             if (peerConnection != null) {
-                if (micEnabled && !ownVoiceActive) {
+                if (isCallOnly()) {
+                    try { viewerAudioTrack?.setEnabled(micEnabled) } catch (_: Throwable) {}
+                } else if (micEnabled && !ownVoiceActive) {
                     Toast.makeText(this, "🎤 通話音声を接続中...", Toast.LENGTH_SHORT).show()
                     startWebRtcSession()
                 } else if (!micEnabled && ownVoiceActive && !hostNeedsVoice) {
@@ -381,6 +410,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 402); return@setOnClickListener
             }
             camEnabled = !camEnabled
+            if (sessionMode == "voice_call" && camEnabled) sessionMode = "video_call"
             refreshLiveBars()
             if (peerConnection != null) {
                 if (camEnabled) {
@@ -388,8 +418,10 @@ class RemoteControlActivity : AppCompatActivity() {
                     startWebRtcSession()
                 } else {
                     try { viewerCamSender?.setTrack(null, false) } catch (_: Throwable) {}
+                    try { viewerCamSession?.videoTrack?.removeSink(surfaceHostCam) } catch (_: Throwable) {}
                     viewerCamSession?.stop(); viewerCamSession = null
                     sendControl(JSONObject().put("type", "viewer_cam").put("enabled", false), null, emptyMap())
+                    refreshLiveBars()
                 }
             }
         }
@@ -399,8 +431,8 @@ class RemoteControlActivity : AppCompatActivity() {
         }
 
         findViewById<Button>(R.id.btnRcClose).setOnClickListener { finish() }
-        findViewById<Button>(R.id.btnRcOpenSetup).setOnClickListener {
-            closeSession()
+        btnOpenSetup.setOnClickListener {
+            notifyLeaveAndClose()
             txtHint.visibility = View.GONE
             surfaceHostCam.visibility = View.GONE
             txtStatus.text = "接続設定を選んで開始"
@@ -417,19 +449,6 @@ class RemoteControlActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnNavRecents).setOnClickListener { sendNav("recents") }
         findViewById<Button>(R.id.btnNavNotif).setOnClickListener { sendNav("notifications") }
         findViewById<Button>(R.id.btnNavLock).setOnClickListener { sendNav("lock") }
-        findViewById<Button>(R.id.btnVolDown).setOnClickListener { sendVolume("down") }
-        findViewById<Button>(R.id.btnVolUp).setOnClickListener { sendVolume("up") }
-        findViewById<Button>(R.id.btnToggleTextBar).setOnClickListener {
-            showTextBar = !showTextBar
-            refreshLiveBars()
-        }
-        findViewById<Button>(R.id.btnRcRotate).setOnClickListener {
-            val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            requestedOrientation = if (isLand) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        }
-        findViewById<Button>(R.id.btnRcFullscreen).setOnClickListener { setFullscreenUi(true) }
-        btnExitFullscreen.setOnClickListener { setFullscreenUi(false) }
-
         findViewById<Button>(R.id.btnNavWake).setOnClickListener {
             sendControl(JSONObject().put("type", "wake"), "wake_screen", emptyMap())
             Toast.makeText(this, "画面点灯コマンド送信", Toast.LENGTH_SHORT).show()
@@ -469,14 +488,27 @@ class RemoteControlActivity : AppCompatActivity() {
             true
         }
 
-        setupOverlay.visibility = View.VISIBLE
-        refreshSetupUi()
-        refreshLiveBars()
+        if (isCallOnly()) {
+            setupOverlay.visibility = View.GONE
+            refreshLiveBars()
+            val needPerms = mutableListOf<String>()
+            if (!hasPerm(Manifest.permission.RECORD_AUDIO)) needPerms.add(Manifest.permission.RECORD_AUDIO)
+            if (sessionMode == "video_call" && !hasPerm(Manifest.permission.CAMERA)) needPerms.add(Manifest.permission.CAMERA)
+            if (needPerms.isNotEmpty()) {
+                ActivityCompat.requestPermissions(this, needPerms.toTypedArray(), 403)
+            } else {
+                startWebRtcSession()
+            }
+        } else {
+            setupOverlay.visibility = View.VISIBLE
+            refreshSetupUi()
+            refreshLiveBars()
+        }
         mainHandler.postDelayed(callGuardRunnable, 1200L)
     }
 
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
-    private fun isControlActive() = !viewOnlyMode && hostAllowsRemote
+    private fun isControlActive() = !isCallOnly() && !viewOnlyMode && hostAllowsRemote
 
     private fun showStep(status: String, hint: String) {
         runOnUiThread {
@@ -536,11 +568,7 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private fun refreshLiveBars() {
         val active = isControlActive()
-        rcTopBar.visibility = if (isFullscreenUi) View.GONE else View.VISIBLE
-        rcLiveBar.visibility = if (isFullscreenUi) View.GONE else View.VISIBLE
-        rcControlBars.visibility = if (!isFullscreenUi && active) View.VISIBLE else View.GONE
-        rcTextBar.visibility = if (showTextBar) View.VISIBLE else View.GONE
-        btnExitFullscreen.visibility = if (isFullscreenUi && setupOverlay.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        rcControlBars.visibility = if (active) View.VISIBLE else View.GONE
         btnLiveMode.text = if (!hostAllowsRemote) "🔒閲覧専用" else if (viewOnlyMode) "👀見るだけ" else "🎮操作中"
         styleBtn(btnLiveMode, active)
 
@@ -554,7 +582,9 @@ class RemoteControlActivity : AppCompatActivity() {
         styleBtn(btnLiveCam, !externalCallBlocked && camEnabled, "#10B981")
         btnLiveCamFlip.visibility = if (!externalCallBlocked && camEnabled) View.VISIBLE else View.GONE
 
-        surfaceHostCam.visibility = if (hostCamVisible && setupOverlay.visibility != View.VISIBLE) View.VISIBLE else View.GONE
+        // 通話モード時は自分カメラ小窓、画面共有モード時は相手カメラ小窓
+        val showPip = if (isCallOnly()) (camEnabled && viewerCamSession?.videoTrack != null) else (hostCamVisible && setupOverlay.visibility != View.VISIBLE)
+        surfaceHostCam.visibility = if (showPip) View.VISIBLE else View.GONE
     }
 
     private fun requestMaxRefreshRate() {
@@ -577,6 +607,10 @@ class RemoteControlActivity : AppCompatActivity() {
     private fun routeRemoteVideoTrack(vt: VideoTrack, streamId: String? = null, mid: String? = null) {
         val tid = try { vt.id() } catch (_: Throwable) { "" }
         runOnUiThread {
+            if (isCallOnly()) {
+                attachScreenTrack(vt) // 通話時は相手カメラをメイン大画面へ表示
+                return@runOnUiThread
+            }
             val isCam = (mid == "1") || (streamId == "ld_hcam") || tid.startsWith("ld_cam_")
             val isScreen = (mid == "0") || (streamId == "ld_stream") || tid.startsWith("ld_screen")
             if (isCam) {
@@ -597,6 +631,7 @@ class RemoteControlActivity : AppCompatActivity() {
         closeSession()
         val uid = auth.currentUser?.uid ?: return
         val sessionId = "s_${System.currentTimeMillis()}"
+        activeSessionId = sessionId
         val sessionRef = db.collection("users").document(uid)
             .collection("devices").document(targetId)
             .collection("webrtc").document(sessionId)
@@ -604,19 +639,29 @@ class RemoteControlActivity : AppCompatActivity() {
         externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
         if (externalCallBlocked) {
             micEnabled = false; camEnabled = false; hostNeedsVoice = false
+            if (isCallOnly()) {
+                showStep("📞 他アプリ通話中", "別のアプリで通話中のため開始できません")
+                return
+            }
         }
 
-        val wantVoice = !externalCallBlocked && (micEnabled || hostNeedsVoice)
-        val wantCam = !externalCallBlocked && (camEnabled || hostNeedsCam)
+        val wantVoice = !externalCallBlocked && (isCallOnly() || micEnabled || hostNeedsVoice)
+        val wantCam = !externalCallBlocked && (sessionMode == "video_call" || camEnabled || hostNeedsCam)
         ownVoiceActive = wantVoice
         CallStateGuard.applySpeakerIfVoiceCall(this, wantVoice, externalCallBlocked)
 
-        bgmPlayer.muted = !bgmEnabled
-        bgmPlayer.start()
+        if (!isCallOnly()) {
+            bgmPlayer.muted = !bgmEnabled
+            bgmPlayer.start()
+        }
         refreshLiveBars()
 
-        val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
-        showStep("🔄 ①接続準備 ($resLabel ${selFps}fps)", "① Offerを作成して相手スマホへ送信中...\n相手スマホで「🖥️ 画面共有ON」にしてください")
+        val initTitle = when (sessionMode) {
+            "voice_call" -> "📞 音声通話を発信中..."
+            "video_call" -> "📹 ビデオ通話を発信中..."
+            else -> "🔄 ①接続準備 (${if (selShortSide >= 1440) "原寸" else "${selShortSide}p"} ${selFps}fps)"
+        }
+        showStep(initTitle, "相手スマホへ接続要求を送信しています...")
 
         val factory = WebRtcCore.factory(this)
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
@@ -624,18 +669,17 @@ class RemoteControlActivity : AppCompatActivity() {
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
                 runOnUiThread {
                     when (s) {
-                        PeerConnection.IceConnectionState.CHECKING -> {
-                            txtStatus.text = "🔄 ③P2P経路を探索中..."
-                        }
+                        PeerConnection.IceConnectionState.CHECKING -> txtStatus.text = "🔄 ③P2P経路を探索中..."
                         PeerConnection.IceConnectionState.CONNECTED,
                         PeerConnection.IceConnectionState.COMPLETED -> {
-                            txtStatus.text = "🟢 ④P2P直結・映像待機中..."
+                            callStartedAt = System.currentTimeMillis()
+                            txtStatus.text = if (isCallOnly()) "🟢 通話接続完了！" else "🟢 ④P2P直結・映像待機中..."
                             prevBytes = 0L; prevStatsTime = 0L
                             mainHandler.removeCallbacks(statsRunnable)
                             mainHandler.postDelayed(statsRunnable, 1000L)
                         }
                         PeerConnection.IceConnectionState.DISCONNECTED -> txtStatus.text = "🟡 再接続中..."
-                        PeerConnection.IceConnectionState.FAILED -> showStep("🔴 P2P接続失敗", "P2P通信が成立しませんでした。\n同じWi-Fiか確認し、右上の🔄を押してください。")
+                        PeerConnection.IceConnectionState.FAILED -> showStep("🔴 接続失敗", "P2P通信が成立しませんでした。右上の🔄を押してください。")
                         else -> {}
                     }
                 }
@@ -675,33 +719,39 @@ class RemoteControlActivity : AppCompatActivity() {
         }
         peerConnection = pc
 
-        // 0: 相手画面 (RECV_ONLY)
-        pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+        // 画面共有モードなら0番目に画面受信用トランシーバーを追加
+        if (!isCallOnly()) {
+            pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
+        }
 
-        // 1: 双方向カメラ（必要な時だけ追加）
+        // カメラトラック（ビデオ通話時、または画面共有でカメラON時）
         if (wantCam) {
-            if (camEnabled) {
+            if (camEnabled && hasPerm(Manifest.permission.CAMERA)) {
                 val camSess = LiveCameraSession()
                 val camTrack = camSess.start(this, camFront)
                 if (camTrack != null) {
                     viewerCamSession = camSess
+                    if (isCallOnly()) {
+                        try { camTrack.addSink(surfaceHostCam) } catch (_: Throwable) {}
+                    }
                     viewerCamSender = pc.addTrack(camTrack, listOf("ld_vcam"))
                     try {
                         val p = viewerCamSender?.parameters
-                        p?.encodings?.forEach { it.maxBitrateBps = 900_000; it.maxFramerate = 24 }
+                        p?.encodings?.forEach { it.maxBitrateBps = if (isCallOnly()) 1_800_000 else 900_000; it.maxFramerate = 24 }
                         if (p != null) viewerCamSender?.parameters = p
                     } catch (_: Throwable) {}
                 } else {
                     camEnabled = false
-                    runOnUiThread { Toast.makeText(this, "カメラ起動失敗: ${camSess.lastError ?: "不明"}", Toast.LENGTH_SHORT).show(); refreshLiveBars() }
+                    runOnUiThread { Toast.makeText(this, "カメラ起動失敗: ${camSess.lastError ?: "不明"}", Toast.LENGTH_SHORT).show() }
                     viewerCamSender = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)).sender
                 }
             } else {
                 viewerCamSender = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)).sender
             }
+            refreshLiveBars()
         }
 
-        // 2: 双方向通話マイク（必要な時だけ追加）
+        // 通話マイク
         if (wantVoice) {
             if (micEnabled && hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 val aSrc = factory.createAudioSource(MediaConstraints())
@@ -732,6 +782,10 @@ class RemoteControlActivity : AppCompatActivity() {
                     val arr = ByteArray(buffer.data.remaining()); buffer.data.get(arr)
                     val j = JSONObject(String(arr, Charsets.UTF_8))
                     when (j.optString("type")) {
+                        "host_kick" -> runOnUiThread {
+                            Toast.makeText(this@RemoteControlActivity, "⛔ ${j.optString("reason", "相手側で接続が終了されました")}", Toast.LENGTH_LONG).show()
+                            finish()
+                        }
                         "host_remote_allowed" -> {
                             hostAllowsRemote = j.optBoolean("enabled", true)
                             runOnUiThread { refreshLiveBars() }
@@ -741,16 +795,9 @@ class RemoteControlActivity : AppCompatActivity() {
                             if (!hostCamVisible) hostNeedsCam = false
                             runOnUiThread { refreshLiveBars() }
                         }
-                        "vol_state" -> {
-                            val cur = j.optInt("cur", -1)
-                            val max = j.optInt("max", -1)
-                            if (cur >= 0 && max > 0) {
-                                runOnUiThread { Toast.makeText(this@RemoteControlActivity, "🔊 相手音量: $cur / $max", Toast.LENGTH_SHORT).show() }
-                            }
-                        }
                         "host_mic_off" -> {
                             hostNeedsVoice = false
-                            if (!micEnabled && ownVoiceActive) runOnUiThread { startWebRtcSession() }
+                            if (!micEnabled && ownVoiceActive && !isCallOnly()) runOnUiThread { startWebRtcSession() }
                         }
                         "renegotiate" -> {
                             val reason = j.optString("reason")
@@ -764,20 +811,22 @@ class RemoteControlActivity : AppCompatActivity() {
             }
         })
 
-        val bgmDc = pc.createDataChannel("bgm", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
-        bgmChannel = bgmDc
-        bgmDc.registerObserver(object : DataChannel.Observer {
-            override fun onBufferedAmountChange(p0: Long) {}
-            override fun onStateChange() {}
-            override fun onMessage(buffer: DataChannel.Buffer) {
-                if (!bgmEnabled) return
-                try {
-                    val arr = ByteArray(buffer.data.remaining())
-                    buffer.data.get(arr)
-                    bgmPlayer.feed(arr)
-                } catch (_: Throwable) {}
-            }
-        })
+        if (!isCallOnly()) {
+            val bgmDc = pc.createDataChannel("bgm", DataChannel.Init().apply { ordered = false; maxRetransmits = 0 })
+            bgmChannel = bgmDc
+            bgmDc.registerObserver(object : DataChannel.Observer {
+                override fun onBufferedAmountChange(p0: Long) {}
+                override fun onStateChange() {}
+                override fun onMessage(buffer: DataChannel.Buffer) {
+                    if (!bgmEnabled) return
+                    try {
+                        val arr = ByteArray(buffer.data.remaining())
+                        buffer.data.get(arr)
+                        bgmPlayer.feed(arr)
+                    } catch (_: Throwable) {}
+                }
+            })
+        }
 
         pc.createOffer(
             sdpObserver(
@@ -788,7 +837,6 @@ class RemoteControlActivity : AppCompatActivity() {
                                 sessionRef.set(
                                     mapOf("offer" to mapOf("type" to offer.type.canonicalForm(), "sdp" to offer.description), "status" to "offering", "createdAt" to FieldValue.serverTimestamp())
                                 ).addOnSuccessListener {
-                                    showStep("🔄 ②相手スマホの応答待ち...", "② 相手スマホへ接続要求を送信しました。\n応答を待っています...")
                                     sendFirestoreCommand(
                                         "webrtc_join",
                                         mapOf(
@@ -797,19 +845,22 @@ class RemoteControlActivity : AppCompatActivity() {
                                             "fps" to selFps,
                                             "priority" to selPriority,
                                             "wantBgm" to bgmEnabled,
-                                            "wantVoice" to wantVoice
+                                            "wantVoice" to wantVoice,
+                                            "sessionMode" to sessionMode,
+                                            "viewerName" to Build.MODEL,
+                                            "viewOnly" to viewOnlyMode
                                         )
                                     )
                                 }.addOnFailureListener { e ->
-                                    showStep("🔴 Firestore送信失敗", "Firestore書き込み失敗: ${e.message}")
+                                    showStep("🔴 送信失敗", "Firestoreエラー: ${e.message}")
                                 }
                             },
-                            onFail = { err -> showStep("🔴 Offer適用失敗", "setLocalDescription失敗: $err") }
+                            onFail = { err -> showStep("🔴 Offer適用失敗", err) }
                         ),
                         offer
                     )
                 },
-                onFail = { err -> showStep("🔴 Offer作成失敗", "createOffer失敗: $err") }
+                onFail = { err -> showStep("🔴 Offer作成失敗", err) }
             ),
             MediaConstraints()
         )
@@ -818,6 +869,13 @@ class RemoteControlActivity : AppCompatActivity() {
         sessionListener = sessionRef.addSnapshotListener { snap, _ ->
             if (snap == null || !snap.exists()) return@addSnapshotListener
             val st = snap.getString("status")
+            if (st == "ended_by_host") {
+                runOnUiThread {
+                    Toast.makeText(this, "⛔ 相手側で接続が終了されました", Toast.LENGTH_LONG).show()
+                    finish()
+                }
+                return@addSnapshotListener
+            }
             if (st == "screen_share_off") {
                 val err = snap.getString("error")
                 val detail = if (!err.isNullOrBlank()) "\n(理由: $err)" else ""
@@ -825,20 +883,15 @@ class RemoteControlActivity : AppCompatActivity() {
                 return@addSnapshotListener
             }
             if (st == "error") {
-                val err = snap.getString("error") ?: "不明なエラー"
-                showStep("🔴 相手スマホ側エラー", "相手スマホでエラーが発生しました:\n$err")
+                showStep("🔴 相手スマホ側エラー", snap.getString("error") ?: "不明なエラー")
                 return@addSnapshotListener
             }
             if (!answerApplied) {
                 @Suppress("UNCHECKED_CAST")
                 val ansSdp = (snap.get("answer") as? Map<String, Any>)?.get("sdp") as? String ?: return@addSnapshotListener
                 answerApplied = true
-                val hf = snap.getLong("hostFrames") ?: -1L
-                showStep("🔄 ③Answer受信・P2P接続中", "③ 相手スマホ応答あり (hostFrames=$hf)\n映像ストリームを待っています...")
                 pc.setRemoteDescription(
-                    sdpObserver(
-                        onFail = { err -> showStep("🔴 Answer適用失敗", "setRemoteDescription失敗:\n$err") }
-                    ),
+                    sdpObserver(onFail = { err -> showStep("🔴 Answer適用失敗", err) }),
                     SessionDescription(SessionDescription.Type.ANSWER, ansSdp)
                 )
             }
@@ -871,37 +924,6 @@ class RemoteControlActivity : AppCompatActivity() {
         try { track.setEnabled(true); track.addSink(surfaceHostCam) } catch (_: Throwable) {}
     }
 
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        showTextBar = (newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE)
-        refreshLiveBars()
-        screenContainer.post { updateSurfaceLayout() }
-    }
-
-    private fun setFullscreenUi(enable: Boolean) {
-        isFullscreenUi = enable
-        try {
-            val ctrl = WindowCompat.getInsetsController(window, window.decorView)
-            if (enable) {
-                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-                ctrl.hide(WindowInsetsCompat.Type.systemBars())
-            } else {
-                ctrl.show(WindowInsetsCompat.Type.systemBars())
-            }
-        } catch (_: Throwable) {}
-        refreshLiveBars()
-        screenContainer.post { updateSurfaceLayout() }
-    }
-
-    private fun sendVolume(dir: String) {
-        if (!isControlActive()) {
-            Toast.makeText(this, "🔒 見るだけモードまたは操作禁止中です", Toast.LENGTH_SHORT).show()
-            return
-        }
-        sendControl(JSONObject().put("type", "vol").put("dir", dir), "adjust_volume", mapOf("dir" to dir))
-    }
-
     private fun sendNav(action: String) {
         if (!isControlActive()) return
         sendControl(JSONObject().put("type", "nav").put("action", action), "remote_nav", mapOf("action" to action))
@@ -923,14 +945,26 @@ class RemoteControlActivity : AppCompatActivity() {
             .add(mapOf("type" to type, "payload" to payload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
     }
 
+    private fun notifyLeaveAndClose() {
+        val sid = activeSessionId
+        if (sid.isNotEmpty()) {
+            sendControl(JSONObject().put("type", "bye"), null, emptyMap())
+            sendFirestoreCommand("webrtc_leave", mapOf("sessionId" to sid))
+            activeSessionId = ""
+        }
+        closeSession()
+    }
+
     private fun closeSession() {
         mainHandler.removeCallbacks(statsRunnable)
         sessionListener?.remove(); sessionListener = null
         hostCandListener?.remove(); hostCandListener = null
         try { remoteScreenTrack?.removeSink(surfaceView) } catch (_: Throwable) {}
         try { remoteHostCamTrack?.removeSink(surfaceHostCam) } catch (_: Throwable) {}
+        try { viewerCamSession?.videoTrack?.removeSink(surfaceHostCam) } catch (_: Throwable) {}
         remoteScreenTrack = null; remoteHostCamTrack = null
         hostCamVisible = false
+        callStartedAt = 0L
         val wasV = ownVoiceActive
         ownVoiceActive = false
         if (wasV) CallStateGuard.markOwnVoiceEnded()
@@ -960,30 +994,32 @@ class RemoteControlActivity : AppCompatActivity() {
         override fun onSetFailure(p0: String?) { onFail(p0 ?: "set failed") }
     }
 
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
-        if (!granted) {
-            Toast.makeText(this, "権限が許可されませんでした", Toast.LENGTH_SHORT).show()
+        if (requestCode == 403) {
+            if (hasPerm(Manifest.permission.RECORD_AUDIO)) {
+                camEnabled = (sessionMode == "video_call" && hasPerm(Manifest.permission.CAMERA))
+                startWebRtcSession()
+            } else {
+                Toast.makeText(this, "通話にはマイク権限が必要です", Toast.LENGTH_SHORT).show()
+                finish()
+            }
             return
         }
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
         if (requestCode == 401) {
-            micEnabled = true
-            refreshSetupUi()
-            refreshLiveBars()
+            micEnabled = true; refreshSetupUi(); refreshLiveBars()
             if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
         } else if (requestCode == 402) {
-            camEnabled = true
-            refreshSetupUi()
-            refreshLiveBars()
+            camEnabled = true; refreshSetupUi(); refreshLiveBars()
             if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
         }
     }
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(callGuardRunnable)
-        closeSession()
+        notifyLeaveAndClose()
         try { surfaceView.release() } catch (_: Throwable) {}
         try { surfaceHostCam.release() } catch (_: Throwable) {}
         super.onDestroy()

@@ -22,10 +22,42 @@
             android:id="@+id/txtSubtitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
-            android:text="LinkerDroid v1.4.5 通知ボタン・音量操作・横画面対応"
+            android:layout_marginBottom="10dp"
+            android:text="LinkerDroid v1.5.0 通話・ビデ通・許可確認・アクセス通知"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
+
+        <!-- アクセス中 / 通話中ライブバナー（閲覧・通話中ずっと表示） -->
+        <LinearLayout
+            android:id="@+id/hostAccessBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="12dp"
+            android:background="#7F1D1D"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/txtHostAccessBanner"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🔴 アクセス中"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnHostKickViewer"
+                android:layout_width="wrap_content"
+                android:layout_height="38dp"
+                android:backgroundTint="#EF4444"
+                android:text="⛔ 切断"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
 
         <!-- ログインカード -->
         <LinearLayout
@@ -75,8 +107,14 @@
                 <Button android:id="@+id/tabControlBtn" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="#1E293B" android:text="🎮 他端末を操作" android:textColor="#E2E8F0" android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- タブ1：この端末（操作される側） -->
+            <!-- タブ1：この端末（操作・着信される側） -->
             <LinearLayout android:id="@+id/panelHost" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+
+                <!-- 相手（操作する側／通話相手）のカメラ受信カード -->
+                <LinearLayout android:id="@+id/hostViewerCamCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="📹 相手スマホのカメラ（通話中）" android:textColor="#10B981" android:textSize="14sp" android:textStyle="bold" />
+                    <org.webrtc.SurfaceViewRenderer android:id="@+id/surfaceViewerCam" android:layout_width="match_parent" android:layout_height="280dp" android:layout_marginTop="8dp" />
+                </LinearLayout>
 
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:id="@+id/txtAccount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#94A3B8" android:textSize="12sp" />
@@ -97,32 +135,19 @@
                     <Button android:id="@+id/btnStopAlarm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#F43F5E" android:text="🔕 アラーム・ライトを停止" android:textColor="#FFFFFF" />
                 </LinearLayout>
 
-                <!-- この端末側の音声・カメラ・操作許可トグル -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🎙️ このスマホ側の共有＆通話スイッチ" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="接続中でもリアルタイムでON/OFFを切り替えられます" android:textColor="#94A3B8" android:textSize="11sp" />
-
                     <Switch android:id="@+id/swHostBgm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:checked="true" android:text="🔊 BGM・内部音声を相手へ送る" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostAllowRemote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="👆 相手からの遠隔タッチを許可（OFFで見るだけ専用）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostMic" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="🎤 このスマホのマイク（通話）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostCam" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="📷 このスマホのカメラを相手に映す" android:textColor="#E2E8F0" />
-
-                    <Switch android:id="@+id/swNotifActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="🔔 通知バーにクイック操作ボタンを表示" android:textColor="#E2E8F0" />
-
                     <Button android:id="@+id/btnHostCamFlip" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔄 このスマホのカメラ前後切替" android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- 相手（操作する側）がカメラONのときに表示される受信枠 -->
-                <LinearLayout android:id="@+id/hostViewerCamCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="📹 相手スマホのカメラ（通話中）" android:textColor="#10B981" android:textSize="14sp" android:textStyle="bold" />
-                    <org.webrtc.SurfaceViewRenderer android:id="@+id/surfaceViewerCam" android:layout_width="match_parent" android:layout_height="220dp" android:layout_marginTop="8dp" />
-                </LinearLayout>
-
-                <!-- 権限設定 -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="権限・システム" android:textColor="#E2E8F0" android:textSize="15sp" android:textStyle="bold" />
                     <Button android:id="@+id/btnAccessPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#10B981" android:text="👆 遠隔操作（ユーザー補助）を許可" android:textColor="#042014" />
-                    <Button android:id="@+id/btnCamMicPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📷 カメラ＆マイク権限を許可（BGM・通話用）" />
+                    <Button android:id="@+id/btnCamMicPerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📷 カメラ＆マイク権限を許可（通話・BGM用）" />
                     <Button android:id="@+id/btnNotifAccess" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🔔 通知アクセス権限を開く" />
                     <Button android:id="@+id/btnStoragePerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📁 全ファイルアクセス権限を許可" />
                     <Button android:id="@+id/btnPushClipboard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📋 クリップボードを他端末へ送信" />
@@ -132,14 +157,28 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- タブ2：他端末を操作（コントローラー側） -->
+            <!-- タブ2：他端末を操作＆通話 -->
             <LinearLayout android:id="@+id/panelControl" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="操作する端末を選択" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="接続する端末を選択" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
                     <Spinner android:id="@+id/spinnerDevices" android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="6dp" android:background="#1A2540" />
                     <TextView android:id="@+id/txtTargetInfo" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:text="端末を読み込み中..." android:textColor="#E2E8F0" android:textSize="13sp" />
-                    <Button android:id="@+id/btnOpenRemoteScreen" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="12dp" android:backgroundTint="#38BDF8" android:text="🖥️ 画面共有・通話・遠隔操作を開く" android:textColor="#06101F" android:textSize="15sp" android:textStyle="bold" />
+
+                    <!-- 音声通話・ビデオ通話ボタン -->
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnStartVoiceCall" android:layout_width="0dp" android:layout_height="48dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:backgroundTint="#10B981" android:text="📞 音声通話" android:textColor="#042014" android:textStyle="bold" />
+                        <Button android:id="@+id/btnStartVideoCall" android:layout_width="0dp" android:layout_height="48dp" android:layout_weight="1" android:backgroundTint="#A855F7" android:text="📹 ビデオ通話" android:textColor="#FFFFFF" android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <Button android:id="@+id/btnOpenRemoteScreen" android:layout_width="match_parent" android:layout_height="50dp" android:layout_marginTop="8dp" android:backgroundTint="#38BDF8" android:text="🖥️ 画面共有・遠隔操作を開く" android:textColor="#06101F" android:textSize="15sp" android:textStyle="bold" />
                     <Button android:id="@+id/btnOpenTargetFiles" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📂 相手スマホのLANファイルを開く" />
+                </LinearLayout>
+
+                <!-- 相手スマホの許可状況カード -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔐 相手スマホの許可・接続状況" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/txtTargetPerms" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="読み込み中..." android:textColor="#CBD5E1" android:textSize="12sp" />
                 </LinearLayout>
 
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">

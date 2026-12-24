@@ -59,13 +59,20 @@ class MainActivity : AppCompatActivity() {
     data class RemoteDevice(
         val id: String, val name: String, val battery: Int, val temp: Double,
         val localIp: String, val serverPort: Int, val serverToken: String,
-        val online: Boolean, val screenSharing: Boolean, val remoteControlReady: Boolean, val appVersion: String
+        val online: Boolean, val screenSharing: Boolean, val remoteControlReady: Boolean,
+        val permCamera: Boolean, val permMic: Boolean, val permNotifListener: Boolean,
+        val permPostNotif: Boolean, val permStorage: Boolean,
+        val hostBgmEnabled: Boolean, val hostAllowRemote: Boolean,
+        val isBeingViewed: Boolean, val activeViewerName: String, val activeSessionMode: String,
+        val appVersion: String
     )
 
     private val auth by lazy { FirebaseAuth.getInstance() }
     private val db by lazy { FirebaseFirestore.getInstance() }
     private lateinit var googleSignInClient: GoogleSignInClient
 
+    private lateinit var hostAccessBanner: LinearLayout
+    private lateinit var txtHostAccessBanner: TextView
     private lateinit var loginCard: LinearLayout
     private lateinit var mainCard: LinearLayout
     private lateinit var panelHost: LinearLayout
@@ -82,7 +89,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swHostAllowRemote: Switch
     private lateinit var swHostMic: Switch
     private lateinit var swHostCam: Switch
-    private lateinit var swNotifActions: Switch
     private lateinit var btnHostCamFlip: Button
     private lateinit var hostViewerCamCard: LinearLayout
     private lateinit var surfaceViewerCam: SurfaceViewRenderer
@@ -92,6 +98,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var spinnerDevices: Spinner
     private lateinit var txtTargetInfo: TextView
+    private lateinit var txtTargetPerms: TextView
     private lateinit var imgLastSnap: ImageView
     private lateinit var txtRecentNotifs: TextView
 
@@ -129,6 +136,8 @@ class MainActivity : AppCompatActivity() {
 
         googleSignInClient = GoogleSignIn.getClient(this, GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestIdToken(WEB_CLIENT_ID).requestEmail().build())
 
+        hostAccessBanner = findViewById(R.id.hostAccessBanner)
+        txtHostAccessBanner = findViewById(R.id.txtHostAccessBanner)
         loginCard = findViewById(R.id.loginCard); mainCard = findViewById(R.id.mainCard)
         panelHost = findViewById(R.id.panelHost); panelControl = findViewById(R.id.panelControl)
         tabHostBtn = findViewById(R.id.tabHostBtn); tabControlBtn = findViewById(R.id.tabControlBtn)
@@ -139,27 +148,34 @@ class MainActivity : AppCompatActivity() {
         swHostAllowRemote = findViewById(R.id.swHostAllowRemote)
         swHostMic = findViewById(R.id.swHostMic)
         swHostCam = findViewById(R.id.swHostCam)
-        swNotifActions = findViewById(R.id.swNotifActions)
         btnHostCamFlip = findViewById(R.id.btnHostCamFlip)
         hostViewerCamCard = findViewById(R.id.hostViewerCamCard)
         surfaceViewerCam = findViewById(R.id.surfaceViewerCam)
 
-        spinnerDevices = findViewById(R.id.spinnerDevices); txtTargetInfo = findViewById(R.id.txtTargetInfo)
-        imgLastSnap = findViewById(R.id.imgLastSnap); txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
+        spinnerDevices = findViewById(R.id.spinnerDevices)
+        txtTargetInfo = findViewById(R.id.txtTargetInfo)
+        txtTargetPerms = findViewById(R.id.txtTargetPerms)
+        imgLastSnap = findViewById(R.id.imgLastSnap)
+        txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
+
+        findViewById<Button>(R.id.btnHostKickViewer).setOnClickListener {
+            WebRtcScreenHost.kickCurrentViewer("アプリ画面から切断されました")
+            toast("接続を終了しました")
+        }
 
         swHostBgm.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301)
-                toast("BGM共有にはマイク権限が必要です。許可後に画面共有をONにし直してください")
+                toast("BGM共有にはマイク権限が必要です")
             }
             WebRtcScreenHost.setHostBgm(checked)
-            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
+            refreshServiceStatus()
         }
         swHostAllowRemote.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
             WebRtcScreenHost.setHostAllowRemote(checked)
-            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
+            refreshServiceStatus()
             toast(if (checked) "👆 遠隔タッチを許可しました" else "👀 見るだけ専用にしました")
         }
         swHostMic.setOnCheckedChangeListener { _, checked ->
@@ -167,7 +183,7 @@ class MainActivity : AppCompatActivity() {
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301); return@setOnCheckedChangeListener
             }
-            if (checked && LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
+            if (checked) refreshServiceStatus()
             val ok = WebRtcScreenHost.setHostMic(this, checked)
             if (!ok) toast("📞 他アプリ通話中のためマイクは使えません")
             syncHostSwitches()
@@ -177,22 +193,11 @@ class MainActivity : AppCompatActivity() {
             if (checked && !hasPerm(Manifest.permission.CAMERA)) {
                 syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 302); return@setOnCheckedChangeListener
             }
-            if (checked && LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
+            if (checked) refreshServiceStatus()
             val ok = WebRtcScreenHost.setHostCam(this, checked)
             if (!ok) toast("📞 他アプリ通話中のためカメラは使えません")
             syncHostSwitches()
         }
-        
-        swNotifActions.setOnCheckedChangeListener { _, checked ->
-            if (suppressSwitchEvents) return@setOnCheckedChangeListener
-            getSharedPreferences("linkerdroid", MODE_PRIVATE).edit().putBoolean("show_notif_actions", checked).apply()
-            LinkerService.showNotifActions = checked
-            if (LinkerService.isRunning) {
-                ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
-            }
-            toast(if (checked) "🔔 通知バーに操作ボタンを表示します" else "通知バーの操作ボタンを非表示にしました")
-        }
-
         btnHostCamFlip.setOnClickListener { WebRtcScreenHost.switchHostCam() }
 
         WebRtcScreenHost.onHostUiUpdate = { runOnUiThread { syncHostSwitches(); syncViewerCamPreview(); refreshUi() } }
@@ -266,13 +271,11 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
-        findViewById<Button>(R.id.btnOpenRemoteScreen).setOnClickListener {
-            val t = currentTarget() ?: return@setOnClickListener toast("操作する端末がありません")
-            startActivity(Intent(this, RemoteControlActivity::class.java).apply {
-                putExtra("deviceId", t.id); putExtra("deviceName", t.name); putExtra("localIp", t.localIp)
-                putExtra("serverPort", t.serverPort); putExtra("serverToken", t.serverToken)
-            })
-        }
+        // 通話・ビデ通・画面共有起動ボタン
+        findViewById<Button>(R.id.btnStartVoiceCall).setOnClickListener { launchRemote("voice_call") }
+        findViewById<Button>(R.id.btnStartVideoCall).setOnClickListener { launchRemote("video_call") }
+        findViewById<Button>(R.id.btnOpenRemoteScreen).setOnClickListener { launchRemote("screen") }
+
         findViewById<Button>(R.id.btnOpenTargetFiles).setOnClickListener {
             val t = currentTarget() ?: return@setOnClickListener toast("端末未選択")
             if (t.localIp.isBlank()) return@setOnClickListener toast("相手スマホのローカルIPが未取得です")
@@ -303,6 +306,24 @@ class MainActivity : AppCompatActivity() {
         showLastCrashIfAny()
     }
 
+    private fun launchRemote(sessionMode: String) {
+        val t = currentTarget() ?: return toast("接続する端末がありません")
+        startActivity(Intent(this, RemoteControlActivity::class.java).apply {
+            putExtra("deviceId", t.id)
+            putExtra("deviceName", t.name)
+            putExtra("localIp", t.localIp)
+            putExtra("serverPort", t.serverPort)
+            putExtra("serverToken", t.serverToken)
+            putExtra("sessionMode", sessionMode)
+        })
+    }
+
+    private fun refreshServiceStatus() {
+        if (LinkerService.isRunning) {
+            ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
+        }
+    }
+
     private fun hasPerm(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
 
     private fun syncHostSwitches() {
@@ -310,7 +331,6 @@ class MainActivity : AppCompatActivity() {
         suppressSwitchEvents = true
         swHostBgm.isChecked = WebRtcScreenHost.hostBgmEnabled
         swHostAllowRemote.isChecked = WebRtcScreenHost.hostAllowRemoteControl
-        swNotifActions.isChecked = getSharedPreferences("linkerdroid", MODE_PRIVATE).getBoolean("show_notif_actions", true)
         swHostMic.isChecked = !ext && WebRtcScreenHost.hostMicEnabled
         swHostCam.isChecked = !ext && WebRtcScreenHost.hostCamEnabled
         swHostMic.isEnabled = !ext
@@ -343,25 +363,29 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        refreshServiceStatus()
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (!granted) return
         if (requestCode == 301) {
             WebRtcScreenHost.setHostMic(this, true)
-            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
             syncHostSwitches()
             toast("🎤 マイクをONにしました")
         } else if (requestCode == 302) {
             WebRtcScreenHost.setHostCam(this, true)
-            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
             syncHostSwitches()
             toast("📷 カメラをONにしました")
         }
     }
 
-    override fun onResume() { super.onResume(); syncHostSwitches(); syncViewerCamPreview(); refreshUi() }
+    override fun onResume() {
+        super.onResume()
+        syncHostSwitches()
+        syncViewerCamPreview()
+        refreshUi()
+        refreshServiceStatus()
+    }
 
     override fun onDestroy() {
         WebRtcScreenHost.onHostUiUpdate = null
@@ -389,7 +413,24 @@ class MainActivity : AppCompatActivity() {
         val user = auth.currentUser
         loginCard.visibility = if (user == null) View.VISIBLE else View.GONE
         mainCard.visibility = if (user == null) View.GONE else View.VISIBLE
-        if (user == null) { clearListeners(); return }
+        if (user == null) {
+            hostAccessBanner.visibility = View.GONE
+            clearListeners()
+            return
+        }
+
+        // アクセス中ライブバナーの更新
+        if (WebRtcScreenHost.isSessionActive) {
+            val modeLabel = when (WebRtcScreenHost.activeSessionMode) {
+                "voice_call" -> "📞 音声通話中"
+                "video_call" -> "📹 ビデオ通話中"
+                else -> if (WebRtcScreenHost.activeViewOnly || !WebRtcScreenHost.hostAllowRemoteControl) "👀 閲覧中" else "🎮 遠隔操作中"
+            }
+            hostAccessBanner.visibility = View.VISIBLE
+            txtHostAccessBanner.text = "🔴 ${WebRtcScreenHost.activeViewerName} が接続中\n$modeLabel"
+        } else {
+            hostAccessBanner.visibility = View.GONE
+        }
 
         txtAccount.text = "ログイン中：${user.email ?: user.uid}"
         txtStatus.text = "常駐：${if (LinkerService.isRunning) "🟢 稼働中" else "⚪ 停止中"} ／ 画面：${if (WebRtcScreenHost.isCapturing) "🖥️ 共有ON" else "共有OFF"}"
@@ -415,8 +456,19 @@ class MainActivity : AppCompatActivity() {
                     battery = (d.getLong("battery") ?: 0L).toInt(), temp = d.getDouble("batteryTemp") ?: 0.0,
                     localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
                     serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
-                    screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
-                    appVersion = d.getString("appVersion") ?: "1.4.5"
+                    screenSharing = d.getBoolean("screenSharing") == true,
+                    remoteControlReady = d.getBoolean("remoteControlReady") == true,
+                    permCamera = d.getBoolean("permCamera") == true,
+                    permMic = d.getBoolean("permMic") == true,
+                    permNotifListener = d.getBoolean("permNotifListener") == true,
+                    permPostNotif = d.getBoolean("permPostNotif") == true,
+                    permStorage = d.getBoolean("permStorage") == true,
+                    hostBgmEnabled = d.getBoolean("hostBgmEnabled") != false,
+                    hostAllowRemote = d.getBoolean("hostAllowRemote") != false,
+                    isBeingViewed = d.getBoolean("isBeingViewed") == true,
+                    activeViewerName = d.getString("activeViewerName") ?: "",
+                    activeSessionMode = d.getString("activeSessionMode") ?: "",
+                    appVersion = d.getString("appVersion") ?: "1.5.0"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -449,9 +501,25 @@ class MainActivity : AppCompatActivity() {
     private fun currentTarget(): RemoteDevice? =
         if (selectedTargetIndex in deviceList.indices) deviceList[selectedTargetIndex] else deviceList.firstOrNull()
 
+    private fun okMark(v: Boolean) = if (v) "🟢 許可" else "⚪ 未許可"
+
     private fun updateSelectedTargetText() {
-        val t = currentTarget() ?: run { txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"; return }
-        txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\n${if (t.screenSharing) "🖥️ 画面共有ON" else "画面共有OFF"} | ${if (t.remoteControlReady) "👆 遠隔タッチOK" else "遠隔タッチ未許可"}\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})"
+        val t = currentTarget() ?: run {
+            txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
+            txtTargetPerms.text = "端末未選択"
+            return
+        }
+        val activeLine = if (t.isBeingViewed) "\n🔴 現在アクセス中: ${t.activeViewerName} (${t.activeSessionMode})" else ""
+        txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})$activeLine"
+
+        txtTargetPerms.text = buildString {
+            append("🖥️ 画面共有：${if (t.screenSharing) "🟢 共有ON" else "⚪ OFF"}\n")
+            append("👆 遠隔タッチ(ユーザー補助)：${okMark(t.remoteControlReady)} / 相手許可スイッチ:${if (t.hostAllowRemote) "ON" else "OFF"}\n")
+            append("🎤 マイク権限：${okMark(t.permMic)} / 🔊 BGM送信:${if (t.hostBgmEnabled) "ON" else "OFF"}\n")
+            append("📷 カメラ権限：${okMark(t.permCamera)}\n")
+            append("🔔 通知連携：${okMark(t.permNotifListener)} / 通知表示：${okMark(t.permPostNotif)}\n")
+            append("📁 全ファイルアクセス：${okMark(t.permStorage)}")
+        }
     }
 
     private fun sendToTarget(type: String, payload: Map<String, Any> = emptyMap()) {
@@ -466,14 +534,13 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.5" } catch (_: Exception) { "1.4.5" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.5.0" } catch (_: Exception) { "1.5.0" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
                 .setNegativeButton("あとで", null).show()
         }
     }
-
 
     private fun showLastCrashIfAny() {
         val sp = getSharedPreferences("linkerdroid_crash", MODE_PRIVATE)
@@ -487,9 +554,7 @@ class MainActivity : AppCompatActivity() {
                 sp.edit().remove("last_crash").apply()
                 toast("エラーログをコピーしました！")
             }
-            .setNegativeButton("閉じる") { _, _ ->
-                sp.edit().remove("last_crash").apply()
-            }
+            .setNegativeButton("閉じる") { _, _ -> sp.edit().remove("last_crash").apply() }
             .show()
     }
 

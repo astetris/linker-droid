@@ -13,7 +13,6 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
-import android.content.res.Configuration
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
@@ -57,21 +56,20 @@ class LinkerService : Service() {
 
     companion object {
         const val CHANNEL_ID = "linkerdroid_service"
+        const val CHANNEL_ACCESS_ID = "linkerdroid_access_alert"
         const val NOTIF_ID = 1001
+        const val NOTIF_ACCESS_ONGOING_ID = 1003
         const val PORT = 8080
         const val ACTION_STOP_ALARM = "com.astetris.linkerdroid.STOP_ALARM"
         const val ACTION_START_SCREEN = "com.astetris.linkerdroid.START_SCREEN"
         const val ACTION_STOP_SCREEN = "com.astetris.linkerdroid.STOP_SCREEN"
         const val ACTION_REFRESH_FGS = "com.astetris.linkerdroid.REFRESH_FGS"
-        const val ACTION_REFRESH_NOTIF = "com.astetris.linkerdroid.REFRESH_NOTIF"
-        const val ACTION_TOGGLE_REMOTE = "com.astetris.linkerdroid.TOGGLE_REMOTE"
-        const val ACTION_TOGGLE_BGM = "com.astetris.linkerdroid.TOGGLE_BGM"
+        const val ACTION_DISCONNECT_VIEWER = "com.astetris.linkerdroid.DISCONNECT_VIEWER"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
         @Volatile var isRunning = false
         @Volatile var currentToken: String = ""
-        @Volatile var showNotifActions: Boolean = true
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -96,23 +94,72 @@ class LinkerService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        showNotifActions = getSharedPreferences("linkerdroid", MODE_PRIVATE).getBoolean("show_notif_actions", true)
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-            .createNotificationChannel(NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW))
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW)
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_ACCESS_ID, "アクセス検知・閲覧中アラート", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "他の端末から画面共有・遠隔操作・通話でアクセスされた際に通知します"
+                enableVibration(true)
+            }
+        )
         tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) { tts?.language = Locale.JAPANESE; ttsReady = true } }
+
+        WebRtcScreenHost.onAccessStateChanged = { active, viewerName, mode, viewOnly ->
+            handleAccessNotification(active, viewerName, mode, viewOnly)
+            auth.currentUser?.uid?.let { pushNow(it) }
+        }
     }
 
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        if (WebRtcScreenHost.isCapturing) {
-            WebRtcScreenHost.onHostConfigChanged(this)
+    private fun modeText(mode: String, viewOnly: Boolean): String = when (mode) {
+        "voice_call" -> "📞 音声通話中"
+        "video_call" -> "📹 ビデオ通話中"
+        else -> if (viewOnly || !WebRtcScreenHost.hostAllowRemoteControl) "👀 画面を閲覧中" else "🎮 画面閲覧・遠隔操作中"
+    }
+
+    private fun handleAccessNotification(active: Boolean, viewerName: String, mode: String, viewOnly: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        if (active) {
+            val label = modeText(mode, viewOnly)
+            vibrateShort(220L)
+            mainHandler.post {
+                Toast.makeText(this, "🔴 $viewerName が接続しました ($label)", Toast.LENGTH_LONG).show()
+            }
+            val openIntent = PendingIntent.getActivity(
+                this, 20, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val kickIntent = PendingIntent.getService(
+                this, 21, Intent(this, LinkerService::class.java).apply { action = ACTION_DISCONNECT_VIEWER },
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            val notif = NotificationCompat.Builder(this, CHANNEL_ACCESS_ID)
+                .setContentTitle("🔴 アクセス中：$viewerName")
+                .setContentText("$label（タップで画面を開く）")
+                .setSmallIcon(R.drawable.ic_launcher_ld)
+                .setOngoing(true)
+                .setUsesChronometer(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setCategory(if (mode.endsWith("call")) NotificationCompat.CATEGORY_CALL else NotificationCompat.CATEGORY_STATUS)
+                .setContentIntent(openIntent)
+                .addAction(0, "⛔ 今すぐ切断", kickIntent)
+                .build()
+            nm.notify(NOTIF_ACCESS_ONGOING_ID, notif)
+        } else {
+            nm.cancel(NOTIF_ACCESS_ONGOING_ID)
+            if (viewerName.isNotBlank()) {
+                mainHandler.post {
+                    Toast.makeText(this, "✅ $viewerName との接続が終了しました", Toast.LENGTH_SHORT).show()
+                }
+            }
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val user = auth.currentUser ?: run { stopSelf(); return START_NOT_STICKY }
+
         val prefs = getSharedPreferences("linkerdroid", MODE_PRIVATE)
-        showNotifActions = prefs.getBoolean("show_notif_actions", true)
         val token = prefs.getString("server_token", null) ?: UUID.randomUUID().toString().take(12).also {
             prefs.edit().putString("server_token", it).apply()
         }
@@ -120,37 +167,19 @@ class LinkerService : Service() {
 
         when (intent?.action) {
             ACTION_STOP_ALARM -> { stopFindAlarm(); return START_STICKY }
-            ACTION_TOGGLE_REMOTE -> {
-                val next = !WebRtcScreenHost.hostAllowRemoteControl
-                WebRtcScreenHost.setHostAllowRemote(next)
-                updateNotificationNow()
-                mainHandler.post {
-                    Toast.makeText(this, if (next) "👆 遠隔タッチを許可しました" else "🔒 遠隔タッチを禁止しました", Toast.LENGTH_SHORT).show()
-                }
-                return START_STICKY
-            }
-            ACTION_TOGGLE_BGM -> {
-                val next = !WebRtcScreenHost.hostBgmEnabled
-                WebRtcScreenHost.setHostBgm(next)
-                updateNotificationNow()
-                mainHandler.post {
-                    Toast.makeText(this, if (next) "🔊 BGM送信をONにしました" else "🔇 BGM送信をOFFにしました", Toast.LENGTH_SHORT).show()
-                }
-                return START_STICKY
-            }
-            ACTION_REFRESH_NOTIF -> {
-                updateNotificationNow()
+            ACTION_DISCONNECT_VIEWER -> {
+                WebRtcScreenHost.kickCurrentViewer("通知から切断されました")
                 return START_STICKY
             }
             ACTION_REFRESH_FGS -> {
-                startFgs(WebRtcScreenHost.isCapturing, currentStatusLine())
+                startFgs(WebRtcScreenHost.isCapturing, if (WebRtcScreenHost.isCapturing) "🖥️ 画面共有・通話待機中" else "オンライン待機中")
+                pushNow(user.uid)
                 return START_STICKY
             }
             ACTION_STOP_SCREEN -> {
                 WebRtcScreenHost.stopCapture()
-                startFgs(false, currentStatusLine())
+                startFgs(false, "画面共有を停止しました")
                 pushNow(user.uid)
-                mainHandler.post { Toast.makeText(this, "画面共有を終了しました", Toast.LENGTH_SHORT).show() }
                 return START_STICKY
             }
             ACTION_START_SCREEN -> {
@@ -162,42 +191,18 @@ class LinkerService : Service() {
                     @Suppress("DEPRECATION") intent.getParcelableExtra(EXTRA_RESULT_DATA)
                 }
                 if (code == Activity.RESULT_OK && data != null) {
-                    startFgs(true, currentStatusLine())
-                    WebRtcScreenHost.startCapture(this, data) {
-                        pushNow(user.uid)
-                        updateNotificationNow()
-                    }
+                    startFgs(true, "🖥️ 画面共有中...")
+                    WebRtcScreenHost.startCapture(this, data) { pushNow(user.uid) }
                     pushNow(user.uid)
-                    updateNotificationNow()
                     mainHandler.post { Toast.makeText(this, "画面共有を開始しました！", Toast.LENGTH_SHORT).show() }
                 }
                 return START_STICKY
             }
         }
 
-        startFgs(WebRtcScreenHost.isCapturing, currentStatusLine())
+        startFgs(WebRtcScreenHost.isCapturing, "起動中...")
         ensureCoreStarted(user.uid, token)
         return START_STICKY
-    }
-
-    private fun currentStatusLine(): String {
-        val ip = DeviceInfoHelper.getLocalIpAddress()
-        val remoteLabel = if (WebRtcScreenHost.hostAllowRemoteControl) "タッチ可" else "タッチ禁止"
-        val bgmLabel = if (WebRtcScreenHost.hostBgmEnabled) "BGM:ON" else "BGM:OFF"
-        return if (WebRtcScreenHost.isCapturing) {
-            "🖥️共有中 | $remoteLabel | $bgmLabel"
-        } else if (ip.isNotEmpty()) {
-            "待機中($remoteLabel) | LAN:$ip:$PORT"
-        } else {
-            "オンライン待機中 | $remoteLabel"
-        }
-    }
-
-    private fun updateNotificationNow() {
-        try {
-            (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager)
-                .notify(NOTIF_ID, buildNotification(currentStatusLine()))
-        } catch (_: Throwable) {}
     }
 
     private fun startFgs(includeProjection: Boolean, text: String) {
@@ -206,12 +211,12 @@ class LinkerService : Service() {
             else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
         } else 0
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (includeProjection || WebRtcScreenHost.hostMicEnabled || WebRtcScreenHost.hostCamEnabled)) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val extCall = CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)
             if (!extCall && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
-            if (!extCall && WebRtcScreenHost.hostCamEnabled && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            if (!extCall && ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
         }
@@ -266,9 +271,16 @@ class LinkerService : Service() {
                     data["lastSeen"] = FieldValue.serverTimestamp()
                     db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
                     checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
-                    updateNotificationNow()
+                    val ip = data["localIp"] as? String ?: ""
+                    val prefix = when {
+                        WebRtcScreenHost.isSessionActive -> "🔴アクセス中 | "
+                        WebRtcScreenHost.isCapturing -> "🖥️共有中 | "
+                        else -> ""
+                    }
+                    val text = prefix + if (ip.isNotEmpty()) "LAN: http://$ip:$PORT" else "オンライン待機中"
+                    (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(NOTIF_ID, buildNotification(text))
                 } catch (_: Exception) {}
-                delay(20_000)
+                delay(15_000)
             }
         }
     }
@@ -319,43 +331,37 @@ class LinkerService : Service() {
                 val bitrateKbps = (payload["bitrateKbps"] as? Number)?.toInt() ?: 0
                 val wantBgm = (payload["wantBgm"] as? Boolean) ?: true
                 val wantVoice = (payload["wantVoice"] as? Boolean) ?: false
+                val sessionMode = payload["sessionMode"] as? String ?: "screen"
+                val viewerName = payload["viewerName"] as? String ?: "別端末"
+                val viewOnly = (payload["viewOnly"] as? Boolean) ?: false
                 WebRtcScreenHost.handleViewerJoin(
                     this, uid, DeviceInfoHelper.getDeviceId(this), sid,
-                    shortSide, fps, priority, bitrateKbps, wantBgm, wantVoice
+                    shortSide, fps, priority, bitrateKbps, wantBgm, wantVoice,
+                    sessionMode, viewerName, viewOnly
                 )
             }
+            "webrtc_leave" -> {
+                WebRtcScreenHost.handleViewerLeave(payload["sessionId"] as? String ?: "")
+            }
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
-            "adjust_volume" -> {
-                if (WebRtcScreenHost.hostAllowRemoteControl) {
-                    WebRtcScreenHost.adjustHostVolume(this, payload["dir"] as? String ?: "up")
-                }
+            "remote_tap" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                val x = (payload["x"] as? Number)?.toFloat() ?: return
+                val y = (payload["y"] as? Number)?.toFloat() ?: return
+                LinkerAccessibilityService.instance?.performTap(x, y)
             }
-            "remote_tap" -> {
-                if (WebRtcScreenHost.hostAllowRemoteControl) {
-                    val x = (payload["x"] as? Number)?.toFloat() ?: return
-                    val y = (payload["y"] as? Number)?.toFloat() ?: return
-                    LinkerAccessibilityService.instance?.performTap(x, y)
-                }
+            "remote_swipe" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                val x1 = (payload["x1"] as? Number)?.toFloat() ?: return
+                val y1 = (payload["y1"] as? Number)?.toFloat() ?: return
+                val x2 = (payload["x2"] as? Number)?.toFloat() ?: return
+                val y2 = (payload["y2"] as? Number)?.toFloat() ?: return
+                val dur = (payload["duration"] as? Number)?.toLong() ?: 260L
+                LinkerAccessibilityService.instance?.performSwipe(x1, y1, x2, y2, dur)
             }
-            "remote_swipe" -> {
-                if (WebRtcScreenHost.hostAllowRemoteControl) {
-                    val x1 = (payload["x1"] as? Number)?.toFloat() ?: return
-                    val y1 = (payload["y1"] as? Number)?.toFloat() ?: return
-                    val x2 = (payload["x2"] as? Number)?.toFloat() ?: return
-                    val y2 = (payload["y2"] as? Number)?.toFloat() ?: return
-                    val dur = (payload["duration"] as? Number)?.toLong() ?: 260L
-                    LinkerAccessibilityService.instance?.performSwipe(x1, y1, x2, y2, dur)
-                }
+            "remote_nav" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                LinkerAccessibilityService.instance?.performNav(payload["action"] as? String ?: "")
             }
-            "remote_nav" -> {
-                if (WebRtcScreenHost.hostAllowRemoteControl) {
-                    LinkerAccessibilityService.instance?.performNav(payload["action"] as? String ?: "")
-                }
-            }
-            "remote_text" -> {
-                if (WebRtcScreenHost.hostAllowRemoteControl) {
-                    LinkerAccessibilityService.instance?.inputText(payload["text"] as? String ?: "")
-                }
+            "remote_text" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
+                LinkerAccessibilityService.instance?.inputText(payload["text"] as? String ?: "")
             }
             "open_url" -> {
                 val url = payload["url"] as? String ?: return
@@ -370,7 +376,7 @@ class LinkerService : Service() {
             }
             "toast_vibrate" -> {
                 val text = payload["text"] as? String ?: "LinkerDroid"
-                vibrateShort()
+                vibrateShort(450L)
                 mainHandler.post { Toast.makeText(this, text, Toast.LENGTH_LONG).show() }
             }
             "set_volume" -> {
@@ -458,11 +464,11 @@ class LinkerService : Service() {
         db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
     }
 
-    private fun vibrateShort() {
+    private fun vibrateShort(ms: Long = 350L) {
         try {
             val v = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) (getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
             else @Suppress("DEPRECATION") (getSystemService(Context.VIBRATOR_SERVICE) as Vibrator)
-            v.vibrate(VibrationEffect.createOneShot(450, VibrationEffect.DEFAULT_AMPLITUDE))
+            v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
         } catch (_: Exception) {}
     }
 
@@ -495,38 +501,21 @@ class LinkerService : Service() {
         } catch (_: Exception) {}
     }
 
-    private fun serviceActionIntent(action: String, reqCode: Int): PendingIntent {
-        val i = Intent(this, LinkerService::class.java).apply { this.action = action }
-        return PendingIntent.getService(this, reqCode, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-    }
-
     private fun buildNotification(text: String) = NotificationCompat.Builder(this, CHANNEL_ID)
-        .setContentTitle("リンカードロイド 稼働中")
-        .setContentText(text)
-        .setSmallIcon(R.drawable.ic_launcher_ld)
-        .setOngoing(true)
+        .setContentTitle("リンカードロイド 稼働中").setContentText(text).setSmallIcon(R.drawable.ic_launcher_ld).setOngoing(true)
         .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-        .apply {
-            if (showNotifActions) {
-                val remoteTitle = if (WebRtcScreenHost.hostAllowRemoteControl) "🔒タッチ禁止" else "👆タッチ許可"
-                addAction(0, remoteTitle, serviceActionIntent(ACTION_TOGGLE_REMOTE, 11))
-
-                val bgmTitle = if (WebRtcScreenHost.hostBgmEnabled) "🔇BGM切" else "🔊BGM入"
-                addAction(0, bgmTitle, serviceActionIntent(ACTION_TOGGLE_BGM, 12))
-
-                if (WebRtcScreenHost.isCapturing) {
-                    addAction(0, "⏹共有終了", serviceActionIntent(ACTION_STOP_SCREEN, 13))
-                }
-            }
-        }
         .build()
 
     override fun onDestroy() {
-        isRunning = false; WebRtcScreenHost.stopCapture(); stopFindAlarm()
+        isRunning = false
+        WebRtcScreenHost.onAccessStateChanged = null
+        WebRtcScreenHost.stopCapture()
+        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(NOTIF_ACCESS_ONGOING_ID)
+        stopFindAlarm()
         cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
             db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))
-                .set(mapOf("online" to false, "screenSharing" to false), SetOptions.merge())
+                .set(mapOf("online" to false, "screenSharing" to false, "isBeingViewed" to false), SetOptions.merge())
         }
         scope.cancel(); super.onDestroy()
     }
