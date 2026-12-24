@@ -163,6 +163,7 @@ class MainActivity : AppCompatActivity() {
             if (checked && !hasPerm(Manifest.permission.RECORD_AUDIO)) {
                 syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.RECORD_AUDIO), 301); return@setOnCheckedChangeListener
             }
+            if (checked && LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
             val ok = WebRtcScreenHost.setHostMic(this, checked)
             if (!ok) toast("📞 他アプリ通話中のためマイクは使えません")
             syncHostSwitches()
@@ -172,6 +173,7 @@ class MainActivity : AppCompatActivity() {
             if (checked && !hasPerm(Manifest.permission.CAMERA)) {
                 syncHostSwitches(); ActivityCompat.requestPermissions(this, arrayOf(Manifest.permission.CAMERA), 302); return@setOnCheckedChangeListener
             }
+            if (checked && LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
             val ok = WebRtcScreenHost.setHostCam(this, checked)
             if (!ok) toast("📞 他アプリ通話中のためカメラは使えません")
             syncHostSwitches()
@@ -325,6 +327,24 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (!granted) return
+        if (requestCode == 301) {
+            WebRtcScreenHost.setHostMic(this, true)
+            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
+            syncHostSwitches()
+            toast("🎤 マイクをONにしました")
+        } else if (requestCode == 302) {
+            WebRtcScreenHost.setHostCam(this, true)
+            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_FGS })
+            syncHostSwitches()
+            toast("📷 カメラをONにしました")
+        }
+    }
+
     override fun onResume() { super.onResume(); syncHostSwitches(); syncViewerCamPreview(); refreshUi() }
 
     override fun onDestroy() {
@@ -380,7 +400,7 @@ class MainActivity : AppCompatActivity() {
                     localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
                     serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
                     screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
-                    appVersion = d.getString("appVersion") ?: "1.4.3"
+                    appVersion = d.getString("appVersion") ?: "1.4.4"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -430,7 +450,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.3" } catch (_: Exception) { "1.4.3" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.4" } catch (_: Exception) { "1.4.4" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

@@ -61,6 +61,7 @@ class LinkerService : Service() {
         const val ACTION_STOP_ALARM = "com.astetris.linkerdroid.STOP_ALARM"
         const val ACTION_START_SCREEN = "com.astetris.linkerdroid.START_SCREEN"
         const val ACTION_STOP_SCREEN = "com.astetris.linkerdroid.STOP_SCREEN"
+        const val ACTION_REFRESH_FGS = "com.astetris.linkerdroid.REFRESH_FGS"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
@@ -106,6 +107,10 @@ class LinkerService : Service() {
 
         when (intent?.action) {
             ACTION_STOP_ALARM -> { stopFindAlarm(); return START_STICKY }
+            ACTION_REFRESH_FGS -> {
+                startFgs(WebRtcScreenHost.isCapturing, if (WebRtcScreenHost.isCapturing) "🖥️ 画面共有・通話待機中" else "稼働中...")
+                return START_STICKY
+            }
             ACTION_STOP_SCREEN -> {
                 WebRtcScreenHost.stopCapture()
                 startFgs(false, "画面共有を停止しました")
@@ -142,7 +147,7 @@ class LinkerService : Service() {
         } else 0
 
         // 不要なマイク/カメラFGS権限は付けず、必要時かつ許可済み時のみ安全に追加
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && includeProjection) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && (includeProjection || WebRtcScreenHost.hostMicEnabled || WebRtcScreenHost.hostCamEnabled)) {
             val extCall = CallStateGuard.isExternalCallActive(this, WebRtcScreenHost.ownVoiceActive)
             if (!extCall && ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
                 type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE

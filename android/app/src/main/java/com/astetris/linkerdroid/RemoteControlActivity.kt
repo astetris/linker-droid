@@ -541,15 +541,21 @@ class RemoteControlActivity : AppCompatActivity() {
         }
     }
 
-    private fun routeRemoteVideoTrack(vt: VideoTrack, streamId: String? = null) {
+    private fun routeRemoteVideoTrack(vt: VideoTrack, streamId: String? = null, mid: String? = null) {
         val tid = try { vt.id() } catch (_: Throwable) { "" }
         runOnUiThread {
-            if (streamId == "ld_hcam" || tid.startsWith("ld_cam_")) {
+            val isCam = (mid == "1") || (streamId == "ld_hcam") || tid.startsWith("ld_cam_")
+            val isScreen = (mid == "0") || (streamId == "ld_stream") || tid.startsWith("ld_screen")
+            if (isCam) {
                 attachHostCamTrack(vt)
-            } else if (streamId == "ld_stream" || tid.startsWith("ld_screen") || remoteScreenTrack == null) {
+                hostCamVisible = true
+                refreshLiveBars()
+            } else if (isScreen || remoteScreenTrack == null) {
                 attachScreenTrack(vt)
             } else {
                 attachHostCamTrack(vt)
+                hostCamVisible = true
+                refreshLiveBars()
             }
         }
     }
@@ -609,18 +615,25 @@ class RemoteControlActivity : AppCompatActivity() {
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
             override fun onAddStream(s: MediaStream?) {
-                s?.videoTracks?.firstOrNull()?.let { routeRemoteVideoTrack(it, s.id) }
+                s?.videoTracks?.firstOrNull()?.let { routeRemoteVideoTrack(it, s.id, null) }
+                s?.audioTracks?.firstOrNull()?.let { at -> try { at.setEnabled(true); at.setVolume(1.5) } catch (_: Throwable) {} }
             }
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {}
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {
-                (r?.track() as? VideoTrack)?.let { routeRemoteVideoTrack(it, ms?.firstOrNull()?.id) }
+                when (val trk = r?.track()) {
+                    is VideoTrack -> routeRemoteVideoTrack(trk, ms?.firstOrNull()?.id, null)
+                    is AudioTrack -> try { trk.setEnabled(true); trk.setVolume(1.5) } catch (_: Throwable) {}
+                }
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
                 try {
-                    val vt = transceiver?.receiver?.track() as? VideoTrack ?: return
-                    routeRemoteVideoTrack(vt, null)
+                    val mid = try { transceiver?.mid } catch (_: Throwable) { null }
+                    when (val trk = transceiver?.receiver?.track()) {
+                        is VideoTrack -> routeRemoteVideoTrack(trk, null, mid)
+                        is AudioTrack -> try { trk.setEnabled(true); trk.setVolume(1.5) } catch (_: Throwable) {}
+                    }
                 } catch (_: Throwable) {}
             }
         }) ?: run {
@@ -647,6 +660,7 @@ class RemoteControlActivity : AppCompatActivity() {
                     } catch (_: Throwable) {}
                 } else {
                     camEnabled = false
+                    runOnUiThread { Toast.makeText(this, "カメラ起動失敗: ${camSess.lastError ?: "不明"}", Toast.LENGTH_SHORT).show(); refreshLiveBars() }
                     viewerCamSender = pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY)).sender
                 }
             } else {
@@ -846,7 +860,9 @@ class RemoteControlActivity : AppCompatActivity() {
         try { remoteHostCamTrack?.removeSink(surfaceHostCam) } catch (_: Throwable) {}
         remoteScreenTrack = null; remoteHostCamTrack = null
         hostCamVisible = false
+        val wasV = ownVoiceActive
         ownVoiceActive = false
+        if (wasV) CallStateGuard.markOwnVoiceEnded()
         viewerCamSender = null
         viewerCamSession?.stop(); viewerCamSession = null
         try { viewerAudioTrack?.dispose() } catch (_: Throwable) {}
@@ -871,6 +887,27 @@ class RemoteControlActivity : AppCompatActivity() {
         override fun onSetSuccess() { onSetOk() }
         override fun onCreateFailure(p0: String?) { onFail(p0 ?: "create failed") }
         override fun onSetFailure(p0: String?) { onFail(p0 ?: "set failed") }
+    }
+
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (!granted) {
+            Toast.makeText(this, "権限が許可されませんでした", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (requestCode == 401) {
+            micEnabled = true
+            refreshSetupUi()
+            refreshLiveBars()
+            if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
+        } else if (requestCode == 402) {
+            camEnabled = true
+            refreshSetupUi()
+            refreshLiveBars()
+            if (peerConnection != null && setupOverlay.visibility != View.VISIBLE) startWebRtcSession()
+        }
     }
 
     override fun onDestroy() {

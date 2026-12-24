@@ -10,6 +10,7 @@ import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import com.google.firebase.firestore.DocumentChange
+import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -52,6 +53,7 @@ object WebRtcScreenHost {
     @Volatile var viewerWantsBgm = true
     @Volatile var viewerCamActive = false
     @Volatile var remoteViewerCamTrack: VideoTrack? = null
+    @Volatile var lastCamError: String? = null
 
     var onHostUiUpdate: (() -> Unit)? = null
 
@@ -171,7 +173,6 @@ object WebRtcScreenHost {
             capturer = screenCap
             videoTrack = track
 
-            // 内部BGM音声キャプチャは失敗しても映像共有に影響しないよう独立ガード
             try {
                 screenCap.activeMediaProjection?.let { mp ->
                     bgmSender = SystemAudioSender().also { sender ->
@@ -208,7 +209,7 @@ object WebRtcScreenHost {
         hostMicEnabled = enabled
         rtcExecutor.execute {
             if (peerConnection != null) {
-                if (enabled && !ownVoiceActive) {
+                if (enabled && hostAudioTrack == null) {
                     sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
                 } else {
                     try { hostAudioTrack?.setEnabled(enabled) } catch (_: Throwable) {}
@@ -324,6 +325,23 @@ object WebRtcScreenHost {
         return lines.joinToString(sep)
     }
 
+    private fun handleRemoteMediaTrack(track: MediaStreamTrack?) {
+        when (track) {
+            is VideoTrack -> {
+                try { track.setEnabled(true) } catch (_: Throwable) {}
+                remoteViewerCamTrack = track
+                viewerCamActive = true
+                onHostUiUpdate?.invoke()
+            }
+            is AudioTrack -> {
+                try {
+                    track.setEnabled(true)
+                    track.setVolume(1.5)
+                } catch (_: Throwable) {}
+            }
+        }
+    }
+
     fun handleViewerJoin(
         context: Context,
         uid: String,
@@ -352,7 +370,7 @@ object WebRtcScreenHost {
 
     private fun handleViewerJoinInternal(
         ctx: Context,
-        sessionRef: com.google.firebase.firestore.DocumentReference,
+        sessionRef: DocumentReference,
         shortSide: Int,
         fps: Int,
         priority: String,
@@ -369,6 +387,8 @@ object WebRtcScreenHost {
             return
         }
 
+        val prevVoice = ownVoiceActive
+        if (prevVoice) CallStateGuard.markOwnVoiceEnded()
         closePeerOnlyInternal()
         viewerWantsBgm = wantBgm
         applyStreamConfigInternal(shortSide, fps, priority, bitrateKbps)
@@ -402,10 +422,8 @@ object WebRtcScreenHost {
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
             override fun onAddStream(s: MediaStream?) {
-                s?.videoTracks?.firstOrNull()?.let { vt ->
-                    remoteViewerCamTrack = vt
-                    onHostUiUpdate?.invoke()
-                }
+                s?.videoTracks?.firstOrNull()?.let { handleRemoteMediaTrack(it) }
+                s?.audioTracks?.firstOrNull()?.let { handleRemoteMediaTrack(it) }
             }
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {
@@ -427,7 +445,7 @@ object WebRtcScreenHost {
                                             } else {
                                                 sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamEnabled && hostCamSession?.videoTrack != null))
                                             }
-                                            if (!externalCallBlocked && hostMicEnabled && !ownVoiceActive) {
+                                            if (!externalCallBlocked && hostMicEnabled && hostAudioTrack == null) {
                                                 sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
                                             }
                                         }
@@ -447,20 +465,10 @@ object WebRtcScreenHost {
             }
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {
-                (r?.track() as? VideoTrack)?.let { vt ->
-                    remoteViewerCamTrack = vt
-                    onHostUiUpdate?.invoke()
-                }
+                handleRemoteMediaTrack(r?.track())
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
-                try {
-                    val tr = transceiver ?: return
-                    if (tr.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) {
-                        val vt = tr.receiver?.track() as? VideoTrack ?: return
-                        remoteViewerCamTrack = vt
-                        onHostUiUpdate?.invoke()
-                    }
-                } catch (_: Throwable) {}
+                handleRemoteMediaTrack(transceiver?.receiver?.track())
             }
         }) ?: run {
             sessionRef.set(mapOf("status" to "error", "error" to "Host PeerConnection作成失敗"), SetOptions.merge())
@@ -470,7 +478,7 @@ object WebRtcScreenHost {
         createdPc = pc
         peerConnection = pc
 
-        // 1本目：画面共有トラックは必ず setRemoteDescription の前に pc.addTrack で登録（v1.3.4と同じ確実方式）
+        // 0番目：ホスト画面共有トラックを事前登録
         screenSender = pc.addTrack(track, listOf("ld_stream"))
         applyScreenBitrateToSender()
 
@@ -487,27 +495,32 @@ object WebRtcScreenHost {
                     val offerVideoCount = Regex("^m=video", RegexOption.MULTILINE).findAll(offerSdp).count()
                     val offerHasAudio = Regex("^m=audio", RegexOption.MULTILINE).containsMatchIn(offerSdp)
 
-                    // 2本目：カメラがONかつOfferにカメラ用m=videoがある時だけ事前addTrack
+                    // 1番目：ホストカメラONかつOfferにカメラ枠(2本目のm=video)がある時だけ追加
                     if (!extCall && hostCamEnabled && offerVideoCount >= 2) {
                         val camSess = LiveCameraSession()
                         val camTrack = camSess.start(ctx, hostCamFront)
                         if (camTrack != null) {
                             hostCamSession = camSess
+                            lastCamError = null
                             camSender = pc.addTrack(camTrack, listOf("ld_hcam"))
                             camSender?.let { applyCameraBitrate(it) }
                         } else {
+                            lastCamError = camSess.lastError
                             hostCamEnabled = false
                         }
                     }
 
-                    // 3本目：通話がONかつOfferにm=audioがある時だけ事前addTrack
-                    val enableVoice = offerHasAudio && !extCall && (wantVoice || hostMicEnabled)
-                    ownVoiceActive = enableVoice
-                    CallStateGuard.applySpeakerIfVoiceCall(ctx, enableVoice, extCall)
-                    if (enableVoice && ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                    // 2番目：通話（Offerにm=audioがある時のみスピーカー有効化。ホストマイクはhostMicEnabled時のみ開く）
+                    val voiceSessionActive = offerHasAudio && !extCall && (wantVoice || hostMicEnabled)
+                    ownVoiceActive = voiceSessionActive
+                    CallStateGuard.applySpeakerIfVoiceCall(ctx, voiceSessionActive, extCall)
+
+                    if (voiceSessionActive && hostMicEnabled &&
+                        ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    ) {
                         val src = factory.createAudioSource(MediaConstraints())
                         val aTrack = factory.createAudioTrack("ld_host_mic", src)
-                        aTrack.setEnabled(hostMicEnabled)
+                        aTrack.setEnabled(true)
                         hostAudioSource = src
                         hostAudioTrack = aTrack
                         pc.addTrack(aTrack, listOf("ld_haudio"))
@@ -645,7 +658,9 @@ object WebRtcScreenHost {
         try { oldBgm?.close() } catch (_: Throwable) {}
         screenSender = null; camSender = null
         viewerCamActive = false; remoteViewerCamTrack = null
+        val wasVoice = ownVoiceActive
         ownVoiceActive = false
+        if (wasVoice) CallStateGuard.markOwnVoiceEnded()
         hostCamSession?.stop(); hostCamSession = null
         try { hostAudioTrack?.dispose() } catch (_: Throwable) {}
         try { hostAudioSource?.dispose() } catch (_: Throwable) {}
