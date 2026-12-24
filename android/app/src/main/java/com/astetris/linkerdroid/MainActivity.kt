@@ -526,9 +526,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun updateSelectedTargetText() {
         val t = currentTarget() ?: run {
-            val volErr = if (t.lastVolumeError.isNotBlank()) "\n⚠️ ${t.lastVolumeError}" else ""
-        txtTargetVol.text = "🔊 メディア: ${t.volMedia}/${t.volMediaMax} ｜ 🔔 着信: ${t.volRing}/${t.volRingMax}$volErr"
-        txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
+            txtTargetInfo.text = "他のスマホにもリンカードロイドを入れて同じアカウントでログインしてください。"
             txtTargetPerms.text = "端末未選択"
             txtTargetVol.text = "🔊 メディア: -- / 🔔 着信: --"
             return
