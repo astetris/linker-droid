@@ -82,6 +82,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var swHostAllowRemote: Switch
     private lateinit var swHostMic: Switch
     private lateinit var swHostCam: Switch
+    private lateinit var swNotifActions: Switch
     private lateinit var btnHostCamFlip: Button
     private lateinit var hostViewerCamCard: LinearLayout
     private lateinit var surfaceViewerCam: SurfaceViewRenderer
@@ -138,6 +139,7 @@ class MainActivity : AppCompatActivity() {
         swHostAllowRemote = findViewById(R.id.swHostAllowRemote)
         swHostMic = findViewById(R.id.swHostMic)
         swHostCam = findViewById(R.id.swHostCam)
+        swNotifActions = findViewById(R.id.swNotifActions)
         btnHostCamFlip = findViewById(R.id.btnHostCamFlip)
         hostViewerCamCard = findViewById(R.id.hostViewerCamCard)
         surfaceViewerCam = findViewById(R.id.surfaceViewerCam)
@@ -152,10 +154,12 @@ class MainActivity : AppCompatActivity() {
                 toast("BGM共有にはマイク権限が必要です。許可後に画面共有をONにし直してください")
             }
             WebRtcScreenHost.setHostBgm(checked)
+            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
         }
         swHostAllowRemote.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
             WebRtcScreenHost.setHostAllowRemote(checked)
+            if (LinkerService.isRunning) ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
             toast(if (checked) "👆 遠隔タッチを許可しました" else "👀 見るだけ専用にしました")
         }
         swHostMic.setOnCheckedChangeListener { _, checked ->
@@ -178,6 +182,17 @@ class MainActivity : AppCompatActivity() {
             if (!ok) toast("📞 他アプリ通話中のためカメラは使えません")
             syncHostSwitches()
         }
+        
+        swNotifActions.setOnCheckedChangeListener { _, checked ->
+            if (suppressSwitchEvents) return@setOnCheckedChangeListener
+            getSharedPreferences("linkerdroid", MODE_PRIVATE).edit().putBoolean("show_notif_actions", checked).apply()
+            LinkerService.showNotifActions = checked
+            if (LinkerService.isRunning) {
+                ContextCompat.startForegroundService(this, Intent(this, LinkerService::class.java).apply { action = LinkerService.ACTION_REFRESH_NOTIF })
+            }
+            toast(if (checked) "🔔 通知バーに操作ボタンを表示します" else "通知バーの操作ボタンを非表示にしました")
+        }
+
         btnHostCamFlip.setOnClickListener { WebRtcScreenHost.switchHostCam() }
 
         WebRtcScreenHost.onHostUiUpdate = { runOnUiThread { syncHostSwitches(); syncViewerCamPreview(); refreshUi() } }
@@ -295,6 +310,7 @@ class MainActivity : AppCompatActivity() {
         suppressSwitchEvents = true
         swHostBgm.isChecked = WebRtcScreenHost.hostBgmEnabled
         swHostAllowRemote.isChecked = WebRtcScreenHost.hostAllowRemoteControl
+        swNotifActions.isChecked = getSharedPreferences("linkerdroid", MODE_PRIVATE).getBoolean("show_notif_actions", true)
         swHostMic.isChecked = !ext && WebRtcScreenHost.hostMicEnabled
         swHostCam.isChecked = !ext && WebRtcScreenHost.hostCamEnabled
         swHostMic.isEnabled = !ext
@@ -400,7 +416,7 @@ class MainActivity : AppCompatActivity() {
                     localIp = d.getString("localIp") ?: "", serverPort = (d.getLong("serverPort") ?: 8080L).toInt(),
                     serverToken = d.getString("serverToken") ?: "", online = (d.getBoolean("online") == true) && (System.currentTimeMillis() - ts < 95_000L),
                     screenSharing = d.getBoolean("screenSharing") == true, remoteControlReady = d.getBoolean("remoteControlReady") == true,
-                    appVersion = d.getString("appVersion") ?: "1.4.4"
+                    appVersion = d.getString("appVersion") ?: "1.4.5"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -450,7 +466,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.4" } catch (_: Exception) { "1.4.4" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.4.5" } catch (_: Exception) { "1.4.5" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

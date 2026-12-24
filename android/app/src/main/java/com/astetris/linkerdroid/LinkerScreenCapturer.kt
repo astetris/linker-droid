@@ -111,6 +111,20 @@ class LinkerScreenCapturer(
         } catch (_: Throwable) {}
     }
 
+
+    fun resizeCapture(width: Int, height: Int) {
+        val helper = surfaceHelper ?: return
+        val ctx = appContext ?: return
+        if (disposed || virtualDisplay == null) return
+        val dpi = ctx.resources.displayMetrics.densityDpi
+        helper.handler.post {
+            try {
+                helper.setTextureSize(width, height)
+                virtualDisplay?.resize(width, height, dpi)
+            } catch (_: Throwable) {}
+        }
+    }
+
     override fun changeCaptureFormat(width: Int, height: Int, framerate: Int) {
         // Android 14〜16フリーズ防止のためVirtualDisplay再生成はせずadaptOutputFormatに委譲
     }

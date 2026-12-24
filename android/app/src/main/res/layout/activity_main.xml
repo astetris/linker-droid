@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="12dp"
-            android:text="LinkerDroid v1.4.4 マイク＆カメラ修正・iOS連携対応"
+            android:text="LinkerDroid v1.4.5 通知ボタン・音量操作・横画面対応"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -106,6 +106,8 @@
                     <Switch android:id="@+id/swHostAllowRemote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="👆 相手からの遠隔タッチを許可（OFFで見るだけ専用）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostMic" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="🎤 このスマホのマイク（通話）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostCam" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="📷 このスマホのカメラを相手に映す" android:textColor="#E2E8F0" />
+
+                    <Switch android:id="@+id/swNotifActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="🔔 通知バーにクイック操作ボタンを表示" android:textColor="#E2E8F0" />
 
                     <Button android:id="@+id/btnHostCamFlip" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔄 このスマホのカメラ前後切替" android:visibility="gone" />
                 </LinearLayout>

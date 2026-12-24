@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.os.Build
 import android.os.PowerManager
 import android.util.DisplayMetrics
@@ -80,6 +81,7 @@ object WebRtcScreenHost {
 
     private var rawW = 1080
     private var rawH = 2400
+    private var curShortSide = 720
     private var appliedFps = 60
     private var curMaxBitrateBps = 5_000_000
     private var curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
@@ -192,11 +194,12 @@ object WebRtcScreenHost {
         }
     }
 
-    fun setHostBgm(enabled: Boolean) { hostBgmEnabled = enabled }
+    fun setHostBgm(enabled: Boolean) { hostBgmEnabled = enabled; onHostUiUpdate?.invoke() }
 
     fun setHostAllowRemote(enabled: Boolean) {
         hostAllowRemoteControl = enabled
         sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", enabled))
+        onHostUiUpdate?.invoke()
     }
 
     fun setHostMic(context: Context, enabled: Boolean): Boolean {
@@ -279,6 +282,7 @@ object WebRtcScreenHost {
     private fun applyStreamConfigInternal(shortSide: Int, fps: Int, priority: String, customBitrateKbps: Int) {
         val safeShort = shortSide.coerceIn(360, 1280)
         val safeFps = fps.coerceIn(15, 120)
+        curShortSide = safeShort
         appliedFps = safeFps
         curDegradation = when (priority) {
             "quality" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
@@ -637,12 +641,60 @@ object WebRtcScreenHost {
                         LinkerAccessibilityService.instance?.inputText(j.optString("text"))
                     }
                 }
+                "vol" -> { if (hostAllowRemoteControl) adjustHostVolume(ctx, j.optString("dir", "up")) }
                 "wake" -> wakeScreen(ctx)
             }
         } catch (_: Throwable) {}
     }
 
     @Suppress("DEPRECATION")
+
+    fun onHostConfigChanged(context: Context) {
+        val ctx = context.applicationContext
+        rtcExecutor.execute {
+            if (!isCapturing) return@execute
+            try {
+                val wm = ctx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                val newW: Int
+                val newH: Int
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    val b = wm.maximumWindowMetrics.bounds
+                    newW = b.width().coerceAtLeast(360)
+                    newH = b.height().coerceAtLeast(360)
+                } else {
+                    val dm = DisplayMetrics()
+                    @Suppress("DEPRECATION") wm.defaultDisplay.getRealMetrics(dm)
+                    newW = dm.widthPixels.coerceAtLeast(360)
+                    newH = dm.heightPixels.coerceAtLeast(360)
+                }
+                if (newW != rawW || newH != rawH) {
+                    rawW = newW
+                    rawH = newH
+                    val (baseW, baseH) = calcCaptureSize(1280)
+                    val (outW, outH) = calcCaptureSize(curShortSide)
+                    capturer?.resizeCapture(baseW, baseH)
+                    try { videoSource?.adaptOutputFormat(outW, outH, appliedFps) } catch (_: Throwable) {}
+                }
+            } catch (_: Throwable) {}
+        }
+    }
+
+    fun adjustHostVolume(ctx: Context, dir: String) {
+        try {
+            val am = ctx.applicationContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val flag = AudioManager.FLAG_SHOW_UI
+            val adjust = when (dir) {
+                "down" -> AudioManager.ADJUST_LOWER
+                "mute" -> AudioManager.ADJUST_TOGGLE_MUTE
+                else -> AudioManager.ADJUST_RAISE
+            }
+            am.adjustStreamVolume(AudioManager.STREAM_MUSIC, adjust, flag)
+            val cur = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+            val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            sendControlToViewer(JSONObject().put("type", "vol_state").put("cur", cur).put("max", max))
+        } catch (_: Throwable) {}
+    }
+
     fun wakeScreen(ctx: Context) {
         try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as PowerManager

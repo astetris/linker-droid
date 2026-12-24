@@ -2,7 +2,9 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.res.ColorStateList
 import android.graphics.Color
 import android.os.Build
@@ -22,6 +24,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.DocumentChange
 import com.google.firebase.firestore.FieldValue
@@ -62,7 +67,11 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var txtHint: TextView
     private lateinit var setupOverlay: ScrollView
     private lateinit var txtSetupSummary: TextView
+    private lateinit var rcTopBar: LinearLayout
+    private lateinit var rcLiveBar: LinearLayout
     private lateinit var rcControlBars: LinearLayout
+    private lateinit var rcTextBar: LinearLayout
+    private lateinit var btnExitFullscreen: Button
 
     private lateinit var btnSessionControl: Button
     private lateinit var btnSessionViewOnly: Button
@@ -103,6 +112,8 @@ class RemoteControlActivity : AppCompatActivity() {
     private var hostAllowsRemote = true
     private var hostCamVisible = false
     private var pipExpanded = false
+    private var isFullscreenUi = false
+    private var showTextBar = true
 
     private var bgmEnabled = true
     private var micEnabled = false
@@ -213,7 +224,12 @@ class RemoteControlActivity : AppCompatActivity() {
         txtHint = findViewById(R.id.txtRcHint)
         setupOverlay = findViewById(R.id.setupOverlay)
         txtSetupSummary = findViewById(R.id.txtSetupSummary)
+        rcTopBar = findViewById(R.id.rcTopBar)
+        rcLiveBar = findViewById(R.id.rcLiveBar)
         rcControlBars = findViewById(R.id.rcControlBars)
+        rcTextBar = findViewById(R.id.rcTextBar)
+        btnExitFullscreen = findViewById(R.id.btnExitFullscreen)
+        showTextBar = (resources.configuration.orientation != Configuration.ORIENTATION_LANDSCAPE)
         findViewById<TextView>(R.id.txtRcTitle).text = "🖥️ $targetName"
 
         btnSessionControl = findViewById(R.id.btnSessionControl)
@@ -401,6 +417,19 @@ class RemoteControlActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnNavRecents).setOnClickListener { sendNav("recents") }
         findViewById<Button>(R.id.btnNavNotif).setOnClickListener { sendNav("notifications") }
         findViewById<Button>(R.id.btnNavLock).setOnClickListener { sendNav("lock") }
+        findViewById<Button>(R.id.btnVolDown).setOnClickListener { sendVolume("down") }
+        findViewById<Button>(R.id.btnVolUp).setOnClickListener { sendVolume("up") }
+        findViewById<Button>(R.id.btnToggleTextBar).setOnClickListener {
+            showTextBar = !showTextBar
+            refreshLiveBars()
+        }
+        findViewById<Button>(R.id.btnRcRotate).setOnClickListener {
+            val isLand = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            requestedOrientation = if (isLand) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+        findViewById<Button>(R.id.btnRcFullscreen).setOnClickListener { setFullscreenUi(true) }
+        btnExitFullscreen.setOnClickListener { setFullscreenUi(false) }
+
         findViewById<Button>(R.id.btnNavWake).setOnClickListener {
             sendControl(JSONObject().put("type", "wake"), "wake_screen", emptyMap())
             Toast.makeText(this, "画面点灯コマンド送信", Toast.LENGTH_SHORT).show()
@@ -507,7 +536,11 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private fun refreshLiveBars() {
         val active = isControlActive()
-        rcControlBars.visibility = if (active) View.VISIBLE else View.GONE
+        rcTopBar.visibility = if (isFullscreenUi) View.GONE else View.VISIBLE
+        rcLiveBar.visibility = if (isFullscreenUi) View.GONE else View.VISIBLE
+        rcControlBars.visibility = if (!isFullscreenUi && active) View.VISIBLE else View.GONE
+        rcTextBar.visibility = if (showTextBar) View.VISIBLE else View.GONE
+        btnExitFullscreen.visibility = if (isFullscreenUi && setupOverlay.visibility != View.VISIBLE) View.VISIBLE else View.GONE
         btnLiveMode.text = if (!hostAllowsRemote) "🔒閲覧専用" else if (viewOnlyMode) "👀見るだけ" else "🎮操作中"
         styleBtn(btnLiveMode, active)
 
@@ -708,6 +741,13 @@ class RemoteControlActivity : AppCompatActivity() {
                             if (!hostCamVisible) hostNeedsCam = false
                             runOnUiThread { refreshLiveBars() }
                         }
+                        "vol_state" -> {
+                            val cur = j.optInt("cur", -1)
+                            val max = j.optInt("max", -1)
+                            if (cur >= 0 && max > 0) {
+                                runOnUiThread { Toast.makeText(this@RemoteControlActivity, "🔊 相手音量: $cur / $max", Toast.LENGTH_SHORT).show() }
+                            }
+                        }
                         "host_mic_off" -> {
                             hostNeedsVoice = false
                             if (!micEnabled && ownVoiceActive) runOnUiThread { startWebRtcSession() }
@@ -829,6 +869,37 @@ class RemoteControlActivity : AppCompatActivity() {
         try { remoteHostCamTrack?.removeSink(surfaceHostCam) } catch (_: Throwable) {}
         remoteHostCamTrack = track
         try { track.setEnabled(true); track.addSink(surfaceHostCam) } catch (_: Throwable) {}
+    }
+
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        showTextBar = (newConfig.orientation != Configuration.ORIENTATION_LANDSCAPE)
+        refreshLiveBars()
+        screenContainer.post { updateSurfaceLayout() }
+    }
+
+    private fun setFullscreenUi(enable: Boolean) {
+        isFullscreenUi = enable
+        try {
+            val ctrl = WindowCompat.getInsetsController(window, window.decorView)
+            if (enable) {
+                ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                ctrl.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                ctrl.show(WindowInsetsCompat.Type.systemBars())
+            }
+        } catch (_: Throwable) {}
+        refreshLiveBars()
+        screenContainer.post { updateSurfaceLayout() }
+    }
+
+    private fun sendVolume(dir: String) {
+        if (!isControlActive()) {
+            Toast.makeText(this, "🔒 見るだけモードまたは操作禁止中です", Toast.LENGTH_SHORT).show()
+            return
+        }
+        sendControl(JSONObject().put("type", "vol").put("dir", dir), "adjust_volume", mapOf("dir" to dir))
     }
 
     private fun sendNav(action: String) {
