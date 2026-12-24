@@ -275,7 +275,9 @@ class LinkerService : Service() {
         securityListener = db.collection("users").document(uid).collection("settings").document("security")
             .addSnapshotListener { snap, _ ->
                 val h = snap?.getString("accessPassHash") ?: ""
+                val ah = snap?.getString("adminPassHash") ?: ""
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
+                AccessSecurityManager.updateSharedAdminPassHash(this, ah)
                 pushNow(uid)
             }
     }

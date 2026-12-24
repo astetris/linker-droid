@@ -10,12 +10,13 @@ object AccessSecurityManager {
     private const val PREF_NAME = "linkerdroid_security"
     private const val KEY_PASS_ENABLED = "access_pass_enabled"
     private const val KEY_SHARED_PASS_HASH = "shared_access_pass_hash"
+    private const val KEY_SHARED_ADMIN_HASH = "shared_admin_pass_hash"
 
-    // 全端末共通の初期パスワード（管理者パネルからも全端末一括変更可能）
     const val DEFAULT_ACCESS_PASSWORD = "1246"
     const val DEFAULT_ADMIN_PASSWORD = "admin1246"
 
     @Volatile private var cachedSharedHash: String = ""
+    @Volatile private var cachedAdminHash: String = ""
 
     fun sha256(raw: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
@@ -60,6 +61,25 @@ object AccessSecurityManager {
         return defaultAccessHash()
     }
 
+    fun updateSharedAdminPassHash(ctx: Context, hash: String?) {
+        val clean = hash?.trim() ?: ""
+        cachedAdminHash = clean
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putString(KEY_SHARED_ADMIN_HASH, clean)
+            .apply()
+    }
+
+    fun getEffectiveAdminPassHash(ctx: Context): String {
+        if (cachedAdminHash.isNotEmpty()) return cachedAdminHash
+        val saved = ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getString(KEY_SHARED_ADMIN_HASH, "") ?: ""
+        if (saved.isNotEmpty()) {
+            cachedAdminHash = saved
+            return saved
+        }
+        return defaultAdminHash()
+    }
+
     fun verifyAccessHash(ctx: Context, providedHash: String?): Boolean {
         if (!isAccessPassEnabled(ctx)) return true
         val expected = getEffectiveAccessPassHash(ctx)
@@ -67,19 +87,18 @@ object AccessSecurityManager {
         return !providedHash.isNullOrBlank() && providedHash == expected
     }
 
-    fun logAccess(
-        ctx: Context,
+    fun logAccessForDevice(
         uid: String,
+        targetDeviceId: String,
         viewerName: String,
         action: String,
         status: String = "start"
     ) {
-        if (uid.isBlank()) return
+        if (uid.isBlank() || targetDeviceId.isBlank()) return
         try {
-            val deviceId = DeviceInfoHelper.getDeviceId(ctx)
             FirebaseFirestore.getInstance()
                 .collection("users").document(uid)
-                .collection("devices").document(deviceId)
+                .collection("devices").document(targetDeviceId)
                 .collection("access_logs")
                 .add(
                     mapOf(
@@ -90,5 +109,15 @@ object AccessSecurityManager {
                     )
                 )
         } catch (_: Throwable) {}
+    }
+
+    fun logAccess(
+        ctx: Context,
+        uid: String,
+        viewerName: String,
+        action: String,
+        status: String = "start"
+    ) {
+        logAccessForDevice(uid, DeviceInfoHelper.getDeviceId(ctx), viewerName, action, status)
     }
 }

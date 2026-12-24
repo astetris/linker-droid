@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.6.2.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.6.3.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.6.2.apk
+          path: LinkerDroid-v1.6.3.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.6.2
-          name: LinkerDroid v1.6.2 (パスワード保護・ライブカメラ・単一通知・アクセス履歴・管理者認証)
-          body: リンカードロイド v1.6.2（アクセスパスワード保護ON/OFF、リアルタイムカメラ＆シャッター保存、機種選択＆認証後展開、常駐通知1件統合、アクセス履歴閲覧、パスワード認証式管理者パネル）
-          files: LinkerDroid-v1.6.2.apk
+          tag_name: v1.6.3
+          name: LinkerDroid v1.6.3 (パスワード保護・ライブカメラ・単一通知・アクセス履歴・管理者認証)
+          body: リンカードロイド v1.6.3（アクセスパスワード保護ON/OFF、リアルタイムカメラ＆シャッター保存、機種選択＆認証後展開、常駐通知1件統合、アクセス履歴閲覧、パスワード認証式管理者パネル）
+          files: LinkerDroid-v1.6.3.apk

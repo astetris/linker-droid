@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.2 全端末共通パスワード"
+            android:text="LinkerDroid v1.6.3 管理者パス同期・即時履歴"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 

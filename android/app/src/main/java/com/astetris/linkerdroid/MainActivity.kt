@@ -328,6 +328,7 @@ class MainActivity : AppCompatActivity() {
 
         btnConnectTarget.setOnClickListener {
             val t = currentTarget() ?: return@setOnClickListener toast("接続する機種がありません")
+            val uid = auth.currentUser?.uid ?: return@setOnClickListener toast("ログインしてください")
             if (t.accessPassEnabled) {
                 val expectedHash = sharedAccessPassHash.ifEmpty {
                     t.accessPassHash.ifEmpty { AccessSecurityManager.getEffectiveAccessPassHash(this) }
@@ -345,9 +346,11 @@ class MainActivity : AppCompatActivity() {
                         if (h == expectedHash) {
                             unlockedDeviceId = t.id
                             unlockedPassHash = h
+                            AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔓 端末へアクセス (パス認証OK)", "start")
                             updateSelectedTargetText()
                             toast("🔓 認証しました！")
                         } else {
+                            AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔒 パスワード認証失敗", "denied")
                             toast("❌ パスワードが違います")
                         }
                     }
@@ -356,11 +359,18 @@ class MainActivity : AppCompatActivity() {
             } else {
                 unlockedDeviceId = t.id
                 unlockedPassHash = ""
+                AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔓 端末へアクセス", "start")
                 updateSelectedTargetText()
+                toast("🔓 ${t.name} にアクセスしました")
             }
         }
 
         btnLockTarget.setOnClickListener {
+            val uid = auth.currentUser?.uid
+            val prevId = unlockedDeviceId
+            if (uid != null && !prevId.isNullOrBlank()) {
+                AccessSecurityManager.logAccessForDevice(uid, prevId, Build.MODEL, "🔒 アクセス終了", "end")
+            }
             unlockedDeviceId = null
             unlockedPassHash = ""
             updateSelectedTargetText()
@@ -418,33 +428,42 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun promptAdminPasswordAndOpen() {
-        db.collection("system").document("config").get().addOnSuccessListener { snap ->
-            val expectedHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() }
-                ?: AccessSecurityManager.defaultAdminHash()
-            val curNotice = snap.getString("notice") ?: ""
-            val curVer = snap.getString("latestVersion") ?: "1.6.2"
-
-            val inp = EditText(this).apply {
-                hint = "管理者パスワードを入力"
-                inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-            }
-            AlertDialog.Builder(this)
-                .setTitle("🛡️ 管理者認証")
-                .setMessage("管理者パスワードを入力してください。（初期値: admin1246）")
-                .setView(inp)
-                .setPositiveButton("開く") { _, _ ->
-                    val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
-                    if (enteredHash == expectedHash) {
-                        showAdminPanelDialog(curNotice, curVer)
-                    } else {
-                        toast("❌ 管理者パスワードが違います")
-                    }
+        val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
+        db.collection("users").document(uid).collection("settings").document("security").get()
+            .addOnSuccessListener { snap ->
+                val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
+                if (savedAdminHash.isNotEmpty()) {
+                    AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
                 }
-                .setNegativeButton("キャンセル", null)
-                .show()
-        }.addOnFailureListener { e ->
-            toast("設定の読み込み失敗: ${e.message}")
+                val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
+                val curNotice = snap.getString("notice") ?: ""
+                val curVer = snap.getString("latestVersion") ?: "1.6.3"
+                showAdminAuthPrompt(expectedHash, curNotice, curVer)
+            }
+            .addOnFailureListener {
+                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.3")
+            }
+    }
+
+    private fun showAdminAuthPrompt(expectedHash: String, curNotice: String, curVer: String) {
+        val inp = EditText(this).apply {
+            hint = "管理者パスワードを入力"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
+        AlertDialog.Builder(this)
+            .setTitle("🛡️ 管理者認証")
+            .setMessage("全端末共通の管理者パスワードを入力してください。")
+            .setView(inp)
+            .setPositiveButton("開く") { _, _ ->
+                val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
+                if (enteredHash == expectedHash) {
+                    showAdminPanelDialog(curNotice, curVer)
+                } else {
+                    toast("❌ 管理者パスワードが違います")
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
     }
 
     private fun showAdminPanelDialog(curNotice: String, curVer: String) {
@@ -454,7 +473,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(42, 24, 42, 14)
         }
         val noticeEdit = EditText(this).apply { hint = "全端末向けお知らせバナー"; setText(curNotice) }
-        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.6.2)"; setText(curVer) }
+        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.6.3)"; setText(curVer) }
         val newAccessPassEdit = EditText(this).apply {
             hint = "新しい共通アクセスパスワード（空欄で変更なし）"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -470,7 +489,7 @@ class MainActivity : AppCompatActivity() {
         container.addView(verEdit)
         container.addView(TextView(this).apply { text = "🔐 全端末共通アクセスパスワード変更" })
         container.addView(newAccessPassEdit)
-        container.addView(TextView(this).apply { text = "🛡️ 管理者パスワード変更" })
+        container.addView(TextView(this).apply { text = "🛡️ 全端末共通 管理者パスワード変更" })
         container.addView(newAdminPassEdit)
 
         container.addView(TextView(this).apply {
@@ -513,28 +532,39 @@ class MainActivity : AppCompatActivity() {
             .setTitle("🛡️ 管理者パネル")
             .setView(scroll)
             .setPositiveButton("保存") { _, _ ->
-                val map = mutableMapOf<String, Any>(
+                val uid = auth.currentUser?.uid ?: return@setPositiveButton toast("ログインしてください")
+                val secMap = mutableMapOf<String, Any>(
                     "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.2" },
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.3" },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val nAdmin = newAdminPassEdit.text.toString().trim()
-                if (nAdmin.isNotEmpty()) {
-                    map["adminPassHash"] = AccessSecurityManager.hashAdminPassword(nAdmin)
+                val newAdminHash = if (nAdmin.isNotEmpty()) AccessSecurityManager.hashAdminPassword(nAdmin) else ""
+                if (newAdminHash.isNotEmpty()) {
+                    secMap["adminPassHash"] = newAdminHash
                 }
-                db.collection("system").document("config").set(map, SetOptions.merge())
-
                 val nAccess = newAccessPassEdit.text.toString().trim()
-                val uid = auth.currentUser?.uid
-                if (nAccess.isNotEmpty() && uid != null) {
-                    val h = AccessSecurityManager.hashAccessPassword(nAccess)
-                    AccessSecurityManager.updateSharedAccessPassHash(this, h)
-                    sharedAccessPassHash = h
-                    db.collection("users").document(uid).collection("settings").document("security")
-                        .set(mapOf("accessPassHash" to h, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
-                    refreshServiceStatus()
+                val newAccessHash = if (nAccess.isNotEmpty()) AccessSecurityManager.hashAccessPassword(nAccess) else ""
+                if (newAccessHash.isNotEmpty()) {
+                    secMap["accessPassHash"] = newAccessHash
                 }
-                toast("✅ 管理者設定を保存しました")
+
+                db.collection("users").document(uid).collection("settings").document("security")
+                    .set(secMap, SetOptions.merge())
+                    .addOnSuccessListener {
+                        if (newAdminHash.isNotEmpty()) {
+                            AccessSecurityManager.updateSharedAdminPassHash(this, newAdminHash)
+                        }
+                        if (newAccessHash.isNotEmpty()) {
+                            AccessSecurityManager.updateSharedAccessPassHash(this, newAccessHash)
+                            sharedAccessPassHash = newAccessHash
+                            refreshServiceStatus()
+                        }
+                        toast("✅ 管理者設定を保存しました（全端末に反映）")
+                    }
+                    .addOnFailureListener { e ->
+                        toast("❌ 保存失敗: ${e.message}")
+                    }
             }
             .setNegativeButton("閉じる", null)
             .show()
@@ -730,7 +760,7 @@ class MainActivity : AppCompatActivity() {
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.6.2"
+                    appVersion = d.getString("appVersion") ?: "1.6.3"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -754,12 +784,14 @@ class MainActivity : AppCompatActivity() {
             updateSelectedTargetText()
         }
 
-        // 全端末共通のアクセスパスワードハッシュを購読
+        // 全端末共通のアクセス／管理者パスワードハッシュを購読
         securityListener = db.collection("users").document(uid).collection("settings").document("security")
             .addSnapshotListener { snap, _ ->
                 val h = snap?.getString("accessPassHash") ?: ""
+                val ah = snap?.getString("adminPassHash") ?: ""
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
+                AccessSecurityManager.updateSharedAdminPassHash(this, ah)
                 updateSelectedTargetText()
             }
 
@@ -870,7 +902,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.2" } catch (_: Exception) { "1.6.2" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.3" } catch (_: Exception) { "1.6.3" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
