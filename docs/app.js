@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
   getAuth, onAuthStateChanged, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signInWithPopup, GoogleAuthProvider, signOut
+  createUserWithEmailAndPassword, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signOut
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, doc, setDoc, addDoc, deleteDoc, getDocs,
@@ -23,6 +23,10 @@ const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
+getRedirectResult(auth).catch((e) => {
+  const errEl = document.getElementById("authError");
+  if (errEl && e?.message) errEl.textContent = "Googleログイン失敗: " + e.message;
+});
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.5.0").catch(() => {});
 
@@ -75,7 +79,27 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
 // Auth
 $("googleLoginBtn").onclick = async () => {
   $("authError").textContent = "";
-  try { await signInWithPopup(auth, googleProvider); } catch (e) { $("authError").textContent = "Googleログイン失敗: " + e.message; }
+  try {
+    await signInWithPopup(auth, googleProvider);
+  } catch (e) {
+    const code = e?.code || "";
+    if (
+      code === "auth/popup-blocked" ||
+      code === "auth/popup-closed-by-user" ||
+      code === "auth/cancelled-popup-request" ||
+      code === "auth/operation-not-supported-in-this-environment"
+    ) {
+      $("authError").textContent = "別画面でGoogleログインを開きます...";
+      try {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      } catch (reErr) {
+        $("authError").textContent = "Googleログイン失敗: " + (reErr.message || reErr);
+        return;
+      }
+    }
+    $("authError").textContent = "Googleログイン失敗: " + (e.message || e);
+  }
 };
 $("loginBtn").onclick = async () => {
   $("authError").textContent = "";
@@ -539,297 +563,18 @@ $("adminSaveBtn").onclick = async () => {
 };
 
 
-// ===== v1.4.1 Web版（BGM高音質分離・カメラ/マイク再ネゴシエーション対応） =====
-let webBgmOn = true, webMicOn = false, webCamOn = false;
-let webViewOnly = false, webHostAllowsRemote = true, webHostNeedsVoice = false;
-let webBgmDc = null, webAudioCtx = null, webNextPlayTime = 0;
-let webLocalStream = null, webCamSender = null, webMicSender = null, webOwnVoiceActive = false;
-
-function refreshWebCallUi() {
-  const bBgm = $("webBgmToggle"), bMic = $("webMicToggle"), bCam = $("webCamToggle");
-  if (bBgm) bBgm.textContent = webBgmOn ? "🔊 BGM:ON" : "🔇 BGM:OFF";
-  if (bMic) bMic.textContent = webMicOn ? "🎤 マイク:ON" : "🎤 マイク:OFF";
-  if (bCam) bCam.textContent = webCamOn ? "📷 カメラ:ON" : "📷 カメラ:OFF";
-  const area = $("webRemoteControlArea");
-  if (area) area.classList.toggle("hidden", webViewOnly || !webHostAllowsRemote);
-}
-
-function playBgmPcmChunk(arrayBuf) {
-  if (!webBgmOn || !arrayBuf || arrayBuf.byteLength < 2) return;
-  if (!webAudioCtx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    webAudioCtx = new AC({ sampleRate: 32000 });
-    webNextPlayTime = webAudioCtx.currentTime + 0.05;
-  }
-  if (webAudioCtx.state === "suspended") webAudioCtx.resume().catch(() => {});
-  const i16 = new Int16Array(arrayBuf);
-  const f32 = new Float32Array(i16.length);
-  for (let i = 0; i < i16.length; i++) f32[i] = i16[i] / 32768.0;
-  const buf = webAudioCtx.createBuffer(1, f32.length, 32000);
-  buf.getChannelData(0).set(f32);
-  const src = webAudioCtx.createBufferSource();
-  src.buffer = buf;
-  src.connect(webAudioCtx.destination);
-  const now = webAudioCtx.currentTime;
-  if (webNextPlayTime < now || webNextPlayTime > now + 0.35) webNextPlayTime = now + 0.04;
-  src.start(webNextPlayTime);
-  webNextPlayTime += buf.duration;
-}
-
-async function startWebRtcViewerV14() {
-  stopWebRtcViewer();
-  webLocalStream?.getTracks().forEach((t) => t.stop());
-  webLocalStream = null; webCamSender = null; webMicSender = null; webBgmDc = null;
-  if ($("hostCamVideo")) { $("hostCamVideo").srcObject = null; $("hostCamVideo").classList.add("hidden"); }
-
-  const d = getSelectedDevice();
-  if (!d || !currentUser) return showToast("端末を選択してください");
-
-  webViewOnly = ($("rtcViewOnly")?.value === "view");
-  const wantVoice = webMicOn || webHostNeedsVoice;
-  webOwnVoiceActive = wantVoice;
-  refreshWebCallUi();
-
-  if (webBgmOn && !webAudioCtx) {
-    const AC = window.AudioContext || window.webkitAudioContext;
-    webAudioCtx = new AC({ sampleRate: 32000 });
-  }
-  webAudioCtx?.resume().catch(() => {});
-
-  $("rtcHud").textContent = "🔄 WebRTC 接続中...";
-  $("videoPlaceholder").textContent = "映像・音声ストリームを確立しています...";
-
-  const sessionId = "w_" + Date.now();
-  const sessionRef = doc(db, "users", currentUser.uid, "devices", d.id, "webrtc", sessionId);
-
-  const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" }
-    ]
-  });
-  webRtcPc = pc;
-
-  // 0: 相手画面 (recvonly)
-  pc.addTransceiver("video", { direction: "recvonly" });
-
-  // 1: 双方向カメラ（ON時のみOffer前にトラック取得してsendrecv確定）
-  if (webCamOn) {
-    try {
-      const s = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 640 } });
-      webLocalStream = webLocalStream || new MediaStream();
-      const vt = s.getVideoTracks()[0];
-      webLocalStream.addTrack(vt);
-      const camTr = pc.addTransceiver(vt, { direction: "sendrecv" });
-      webCamSender = camTr.sender;
-    } catch (e) {
-      webCamOn = false; refreshWebCallUi();
-      showToast("カメラ許可エラー: " + e.message);
-      webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
-    }
-  } else {
-    webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
-  }
-
-  // 2: 双方向マイク（通話OFF時はinactiveにしてBGM高音質＆通話競合回避）
-  if (wantVoice) {
-    if (webMicOn) {
-      try {
-        const s = await navigator.mediaDevices.getUserMedia({ audio: true });
-        webLocalStream = webLocalStream || new MediaStream();
-        const at = s.getAudioTracks()[0];
-        webLocalStream.addTrack(at);
-        webMicSender = pc.addTransceiver(at, { direction: "sendrecv" }).sender;
-      } catch (e) {
-        webMicOn = false; refreshWebCallUi();
-        showToast("マイク許可エラー: " + e.message);
-        webMicSender = pc.addTransceiver("audio", { direction: "recvonly" }).sender;
-      }
-    } else {
-      webMicSender = pc.addTransceiver("audio", { direction: "recvonly" }).sender;
-    }
-  } else {
-    webMicSender = pc.addTransceiver("audio", { direction: "inactive" }).sender;
-  }
-
-  webRtcDc = pc.createDataChannel("control", { ordered: true });
-  webRtcDc.onopen = () => {
-    sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
-    sendWebRtcControl({ type: "viewer_cam", enabled: webCamOn }, null, {});
-  };
-  webRtcDc.onmessage = (ev) => {
-    try {
-      const msg = JSON.parse(ev.data);
-      if (msg.type === "host_remote_allowed") {
-        webHostAllowsRemote = !!msg.enabled;
-        refreshWebCallUi();
-      } else if (msg.type === "host_cam") {
-        $("hostCamVideo")?.classList.toggle("hidden", !msg.enabled);
-      } else if (msg.type === "vol_state") { showToast(`🔊 相手音量: ${msg.cur} / ${msg.max}`); } else if (msg.type === "host_mic_off") {
-        webHostNeedsVoice = false;
-        if (!webMicOn && webOwnVoiceActive) startWebRtcViewerV14();
-      } else if (msg.type === "renegotiate") {
-        if (msg.reason === "host_mic") webHostNeedsVoice = true;
-        if (msg.reason === "host_voice_off") webHostNeedsVoice = false;
-        startWebRtcViewerV14();
-      }
-    } catch {}
-  };
-
-  webBgmDc = pc.createDataChannel("bgm", { ordered: false, maxRetransmits: 0 });
-  webBgmDc.binaryType = "arraybuffer";
-  webBgmDc.onmessage = (ev) => {
-    if (ev.data instanceof ArrayBuffer) playBgmPcmChunk(ev.data);
-    else if (ev.data instanceof Blob) ev.data.arrayBuffer().then(playBgmPcmChunk);
-  };
-
-  let gotScreen = false;
-  pc.ontrack = (ev) => {
-    const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
-    if (ev.track.kind === "audio") {
-      const aud = $("remoteVoiceAudio");
-      if (aud) { aud.srcObject = stream; aud.play().catch(() => {}); }
-    } else if (ev.track.kind === "video") {
-      const videoTrs = pc.getTransceivers().filter((t) => t.receiver?.track?.kind === "video");
-      const idx = videoTrs.indexOf(ev.transceiver);
-      if (idx === 0 || (idx === -1 && !gotScreen)) {
-        gotScreen = true;
-        const v = $("remoteVideo");
-        v.srcObject = stream; v.classList.remove("hidden");
-        $("videoPlaceholder").classList.add("hidden");
-        v.play().catch(() => {});
-      } else {
-        const cv = $("hostCamVideo");
-        if (cv) { cv.srcObject = stream; cv.play().catch(() => {}); }
-      }
-    }
-  };
-
-  pc.onicecandidate = (ev) => {
-    if (ev.candidate) {
-      addDoc(collection(sessionRef, "viewerCandidates"), {
-        sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex, candidate: ev.candidate.candidate
-      });
-    }
-  };
-
-  pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-      prevBytes = 0; prevStatsTs = 0;
-      if (statsTimer) clearInterval(statsTimer);
-      statsTimer = setInterval(async () => {
-        if (!webRtcPc) return;
-        const stats = await webRtcPc.getStats();
-        let best = null;
-        stats.forEach((st) => {
-          if (st.type === "inbound-rtp" && (st.kind === "video" || st.mediaType === "video")) {
-            if (!best || ((st.frameWidth || 0) * (st.frameHeight || 0)) >= ((best.frameWidth || 0) * (best.frameHeight || 0))) best = st;
-          }
-        });
-        if (best && best.frameWidth > 0) {
-          const now = Date.now();
-          let mbps = 0;
-          if (prevStatsTs > 0 && now > prevStatsTs && best.bytesReceived >= prevBytes) {
-            mbps = ((best.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
-          }
-          prevBytes = best.bytesReceived || 0; prevStatsTs = now;
-          const tag = (webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮";
-          $("rtcHud").textContent = `${tag} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
-        }
-      }, 1000);
-    } else if (pc.iceConnectionState === "failed") {
-      $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
-    }
-  };
-
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
-  await sendCommand("webrtc_join", {
-    sessionId,
-    priority: $("rtcPriority").value,
-    shortSide: Number($("rtcRes").value),
-    fps: Number($("rtcFps").value),
-    wantBgm: webBgmOn,
-    wantVoice
-  }, true);
-
-  let applied = false;
-  webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if (data.status === "screen_share_off") {
-      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
-      return;
-    }
-    if (!applied && data.answer?.sdp) {
-      applied = true;
-      await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-    }
-  }));
-
-  webRtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
-    snap.docChanges().forEach((chg) => {
-      if (chg.type === "added") {
-        const c = chg.doc.data();
-        pc.addIceCandidate(new RTCIceCandidate({ sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex, candidate: c.candidate })).catch(() => {});
-      }
-    });
-  }));
-}
-
-$("webRtcStartBtn").onclick = () => { webHostNeedsVoice = false; startWebRtcViewerV14(); };
-$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
-$("webBgmToggle").onclick = () => {
-  webBgmOn = !webBgmOn;
-  sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
-  refreshWebCallUi();
-};
-$("webMicToggle").onclick = () => {
-  webMicOn = !webMicOn;
-  refreshWebCallUi();
-  if (webRtcPc) startWebRtcViewerV14();
-};
-$("webCamToggle").onclick = async () => {
-  webCamOn = !webCamOn;
-  refreshWebCallUi();
-  if (webRtcPc) {
-    if (webCamOn) startWebRtcViewerV14();
-    else {
-      webLocalStream?.getVideoTracks().forEach((t) => { t.stop(); webLocalStream.removeTrack(t); });
-      if (webCamSender) await webCamSender.replaceTrack(null);
-      sendWebRtcControl({ type: "viewer_cam", enabled: false }, null, {});
-    }
-  }
-};
-
-const _origSendCtrl = sendWebRtcControl;
-sendWebRtcControl = (dcObj, fsType, fsPayload) => {
-  if ((webViewOnly || !webHostAllowsRemote) && ["tap", "swipe", "nav", "text"].includes(dcObj?.type)) return;
-  _origSendCtrl(dcObj, fsType, fsPayload);
-};
-refreshWebCallUi();
-
-// ===== v1.4.5 音量ボタン＆全画面対応 =====
-if ($("webVolDown")) $("webVolDown").onclick = () => sendWebRtcControl({ type: "vol", dir: "down" }, "adjust_volume", { dir: "down" });
-if ($("webVolUp")) $("webVolUp").onclick = () => sendWebRtcControl({ type: "vol", dir: "up" }, "adjust_volume", { dir: "up" });
-if ($("webFullscreenBtn")) $("webFullscreenBtn").onclick = () => {
-  const stage = $("webScreenStage") || $("remoteVideo");
-  if (!stage) return;
-  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-  else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
-  else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen();
-};
 // ===== v1.5.0 Web/iOS Safari 通話・ビデ通・アクセス通知対応 =====
 let webBgmOn = true, webMicOn = false, webCamOn = false;
 let webCamFacing = "user";
-let webSessionMode = "screen"; // "screen" | "voice_call" | "video_call"
+let webSessionMode = "screen";
 let webActiveSessionId = "";
 let webViewOnly = false, webHostAllowsRemote = true;
 let webHostNeedsVoice = false, webHostNeedsCam = false;
 let webBgmDc = null, webAudioCtx = null, webNextPlayTime = 0;
 let webMicTrack = null, webCamTrack = null, webCamSender = null, webMicSender = null;
+
+function bindClick(id, fn) { const el = $(id); if (el) el.onclick = fn; }
+function bindChange(id, fn) { const el = $(id); if (el) el.onchange = fn; }
 
 function detectViewerLabel() {
   const ua = navigator.userAgent || "";
@@ -945,8 +690,8 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   const wantCam = (mode === "video_call") || webCamOn || webHostNeedsCam;
   refreshWebCallUi();
 
-  $("rtcHud").textContent = mode === "voice_call" ? "📞 音声通話発信中..." : mode === "video_call" ? "📹 ビデオ通話発信中..." : "🔄 画面共有接続中...";
-  $("videoPlaceholder").textContent = isCall ? "相手スマホへ通話を接続しています..." : "映像・音声ストリームを確立しています...";
+  if ($("rtcHud")) $("rtcHud").textContent = mode === "voice_call" ? "📞 音声通話発信中..." : mode === "video_call" ? "📹 ビデオ通話発信中..." : "🔄 画面共有接続中...";
+  if ($("videoPlaceholder")) $("videoPlaceholder").textContent = isCall ? "相手スマホへ通話を接続しています..." : "映像・音声ストリームを確立しています...";
 
   const sessionId = "w_" + Date.now();
   webActiveSessionId = sessionId;
@@ -961,9 +706,7 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   });
   webRtcPc = pc;
 
-  if (!isCall) {
-    pc.addTransceiver("video", { direction: "recvonly" });
-  }
+  if (!isCall) pc.addTransceiver("video", { direction: "recvonly" });
 
   if (wantCam) {
     if (webCamOn && webCamTrack && webCamTrack.readyState === "live") {
@@ -1030,9 +773,8 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
       if (isCall || mid === "0" || (!mid && !gotMainVideo)) {
         gotMainVideo = true;
         const v = $("remoteVideo");
-        v.srcObject = stream; v.classList.remove("hidden");
-        $("videoPlaceholder").classList.add("hidden");
-        v.play().catch(() => {});
+        if (v) { v.srcObject = stream; v.classList.remove("hidden"); v.play().catch(() => {}); }
+        $("videoPlaceholder")?.classList.add("hidden");
       } else {
         const cv = $("hostCamVideo");
         if (cv) { cv.srcObject = stream; cv.classList.remove("hidden"); cv.play().catch(() => {}); }
@@ -1053,7 +795,7 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
     if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
       callStartTs = Date.now();
       prevBytes = 0; prevStatsTs = 0;
-      if (mode === "voice_call") {
+      if (mode === "voice_call" && $("videoPlaceholder")) {
         $("videoPlaceholder").textContent = "📞 音声通話中（ミュートや切断は上のボタンから操作できます）";
       }
       if (statsTimer) clearInterval(statsTimer);
@@ -1063,7 +805,7 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
           const sec = Math.floor((Date.now() - callStartTs) / 1000);
           const mm = String(Math.floor(sec / 60)).padStart(2, "0");
           const ss = String(sec % 60).padStart(2, "0");
-          $("rtcHud").textContent = `📞 音声通話中 ${mm}:${ss}`;
+          if ($("rtcHud")) $("rtcHud").textContent = `📞 音声通話中 ${mm}:${ss}`;
           return;
         }
         const stats = await webRtcPc.getStats();
@@ -1081,11 +823,11 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
           }
           prevBytes = best.bytesReceived || 0; prevStatsTs = now;
           const tag = mode === "video_call" ? "📹" : ((webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮");
-          $("rtcHud").textContent = `${tag} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
+          if ($("rtcHud")) $("rtcHud").textContent = `${tag} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
         }
       }, 1000);
     } else if (pc.iceConnectionState === "failed") {
-      $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
+      if ($("rtcHud")) $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
     }
   };
 
@@ -1094,9 +836,9 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
   await sendCommand("webrtc_join", {
     sessionId,
-    priority: $("rtcPriority").value,
-    shortSide: Number($("rtcRes").value),
-    fps: Number($("rtcFps").value),
+    priority: $("rtcPriority")?.value || "smooth",
+    shortSide: Number($("rtcRes")?.value || 720),
+    fps: Number($("rtcFps")?.value || 60),
     wantBgm: !isCall && webBgmOn,
     wantVoice,
     sessionMode: mode,
@@ -1115,11 +857,11 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
       return;
     }
     if (data.status === "screen_share_off") {
-      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
+      if ($("rtcHud")) $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
       return;
     }
     if (data.status === "error") {
-      $("rtcHud").textContent = "🔴 相手エラー: " + (data.error || "不明");
+      if ($("rtcHud")) $("rtcHud").textContent = "🔴 相手エラー: " + (data.error || "不明");
       return;
     }
     if (!applied && data.answer?.sdp) {
@@ -1138,67 +880,52 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   }));
 }
 
-$("webVoiceCallBtn").onclick = async () => {
+bindClick("webVoiceCallBtn", async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
   webCamOn = false;
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
-  try {
-    await acquireWebMicInGesture();
-    webMicOn = true;
-  } catch (e) {
-    return showToast("マイク許可が必要です: " + e.message);
-  }
+  try { await acquireWebMicInGesture(); webMicOn = true; }
+  catch (e) { return showToast("マイク許可が必要です: " + e.message); }
   startWebRtcViewerV15("voice_call");
-};
+});
 
-$("webVideoCallBtn").onclick = async () => {
+bindClick("webVideoCallBtn", async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
-  try {
-    await acquireWebMicInGesture();
-    webMicOn = true;
-  } catch (e) {
-    return showToast("マイク許可が必要です: " + e.message);
-  }
-  try {
-    await acquireWebCamInGesture();
-    webCamOn = true;
-  } catch (e) {
-    webCamOn = false;
-    showToast("カメラ許可なし（受信のみで開始します）");
-  }
+  try { await acquireWebMicInGesture(); webMicOn = true; }
+  catch (e) { return showToast("マイク許可が必要です: " + e.message); }
+  try { await acquireWebCamInGesture(); webCamOn = true; }
+  catch { webCamOn = false; showToast("カメラ許可なし（受信のみで開始します）"); }
   startWebRtcViewerV15("video_call");
-};
+});
 
-$("webRtcStartBtn").onclick = async () => {
+bindClick("webRtcStartBtn", async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
   try {
     if (webMicOn) await acquireWebMicInGesture();
     if (webCamOn) await acquireWebCamInGesture();
-  } catch (e) {
-    showToast("マイク/カメラ許可が必要です: " + e.message);
-  }
+  } catch (e) { showToast("マイク/カメラ許可が必要です: " + e.message); }
   startWebRtcViewerV15("screen");
-};
+});
 
-$("webRtcStopBtn").onclick = () => {
+bindClick("webRtcStopBtn", () => {
   notifyWebLeave();
   stopWebRtcViewer();
   stopWebLocalTracks();
   webMicOn = false; webCamOn = false;
   refreshWebCallUi();
-};
+});
 
-$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
-$("webBgmToggle").onclick = () => {
+bindChange("rtcViewOnly", (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); });
+bindClick("webBgmToggle", () => {
   unlockIosAudioInGesture();
   webBgmOn = !webBgmOn;
   sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
   refreshWebCallUi();
-};
-$("webMicToggle").onclick = async () => {
+});
+bindClick("webMicToggle", async () => {
   unlockIosAudioInGesture();
   if (!webMicOn) {
     try { await acquireWebMicInGesture(); webMicOn = true; }
@@ -1209,8 +936,8 @@ $("webMicToggle").onclick = async () => {
   }
   refreshWebCallUi();
   if (webRtcPc) startWebRtcViewerV15(webSessionMode);
-};
-$("webCamToggle").onclick = async () => {
+});
+bindClick("webCamToggle", async () => {
   unlockIosAudioInGesture();
   if (!webCamOn) {
     try { await acquireWebCamInGesture(); webCamOn = true; }
@@ -1224,8 +951,8 @@ $("webCamToggle").onclick = async () => {
   }
   refreshWebCallUi();
   if (webRtcPc && webCamOn) startWebRtcViewerV15(webSessionMode);
-};
-$("webCamFlipBtn").onclick = async () => {
+});
+bindClick("webCamFlipBtn", async () => {
   webCamFacing = (webCamFacing === "user") ? "environment" : "user";
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
   try {
@@ -1235,7 +962,16 @@ $("webCamFlipBtn").onclick = async () => {
     if (myCam && newTrack) myCam.srcObject = new MediaStream([newTrack]);
     refreshWebCallUi();
   } catch (e) { showToast("カメラ切替失敗: " + e.message); }
-};
+});
+
+document.querySelectorAll(".web-pre").forEach((btn) => {
+  btn.onclick = () => {
+    if ($("rtcPriority")) $("rtcPriority").value = btn.dataset.p;
+    if ($("rtcRes")) $("rtcRes").value = btn.dataset.r;
+    if ($("rtcFps")) $("rtcFps").value = btn.dataset.f;
+    showToast(`プリセット選択: ${btn.textContent}`);
+  };
+});
 
 window.addEventListener("beforeunload", notifyWebLeave);
 
