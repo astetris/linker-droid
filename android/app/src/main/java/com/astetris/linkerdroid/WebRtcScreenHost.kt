@@ -410,7 +410,7 @@ object WebRtcScreenHost {
             try {
                 // ホスト側パスワード検証
                 if (!AccessSecurityManager.verifyAccessHash(ctx, passHash)) {
-                    AccessSecurityManager.logAccess(ctx, uid, viewerName, "🔒 パスワード不一致 (${modeLabelForLog(sessionMode, viewOnly)})", "denied")
+                    AccessSecurityManager.logAccess(ctx, uid, viewerName, "🔒 パスワード不一致 (${modeLabelForLog(sessionMode, viewOnly)})", "auth_failed", authType = "access", authSuccess = false)
                     sessionRef.set(mapOf("status" to "auth_failed", "error" to "アクセスパスワードが違います"), SetOptions.merge())
                     return@execute
                 }

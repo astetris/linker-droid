@@ -349,7 +349,7 @@ class LinkerService : Service() {
         // webrtc_join は内部で詳細エラー返却するためここでは除外、leave/refreshも許可
         val skipGuard = (type == "webrtc_join" || type == "webrtc_leave" || type == "refresh_status")
         if (!skipGuard && !AccessSecurityManager.verifyAccessHash(this, passHash)) {
-            AccessSecurityManager.logAccess(this, uid, viewerName, "🔒 パスワード不一致 ($type)", "denied")
+            AccessSecurityManager.logAccess(this, uid, viewerName, "🔒 パスワード不一致 ($type)", "auth_failed", authType = "access", authSuccess = false)
             return
         }
 

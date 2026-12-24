@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.3 管理者パス同期・即時履歴"
+            android:text="LinkerDroid v1.6.4 認証可否ログ完全記録"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 

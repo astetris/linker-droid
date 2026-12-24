@@ -92,22 +92,25 @@ object AccessSecurityManager {
         targetDeviceId: String,
         viewerName: String,
         action: String,
-        status: String = "start"
+        status: String = "start",
+        authType: String = "",
+        authSuccess: Boolean? = null
     ) {
         if (uid.isBlank() || targetDeviceId.isBlank()) return
         try {
+            val data = mutableMapOf<String, Any>(
+                "viewerName" to viewerName.ifBlank { "別端末" },
+                "action" to action,
+                "status" to status,
+                "createdAt" to FieldValue.serverTimestamp()
+            )
+            if (authType.isNotEmpty()) data["authType"] = authType
+            if (authSuccess != null) data["authSuccess"] = authSuccess
             FirebaseFirestore.getInstance()
                 .collection("users").document(uid)
                 .collection("devices").document(targetDeviceId)
                 .collection("access_logs")
-                .add(
-                    mapOf(
-                        "viewerName" to viewerName.ifBlank { "別端末" },
-                        "action" to action,
-                        "status" to status,
-                        "createdAt" to FieldValue.serverTimestamp()
-                    )
-                )
+                .add(data)
         } catch (_: Throwable) {}
     }
 
@@ -116,8 +119,10 @@ object AccessSecurityManager {
         uid: String,
         viewerName: String,
         action: String,
-        status: String = "start"
+        status: String = "start",
+        authType: String = "",
+        authSuccess: Boolean? = null
     ) {
-        logAccessForDevice(uid, DeviceInfoHelper.getDeviceId(ctx), viewerName, action, status)
+        logAccessForDevice(uid, DeviceInfoHelper.getDeviceId(ctx), viewerName, action, status, authType, authSuccess)
     }
 }

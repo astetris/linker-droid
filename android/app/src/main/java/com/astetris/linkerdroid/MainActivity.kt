@@ -346,11 +346,19 @@ class MainActivity : AppCompatActivity() {
                         if (h == expectedHash) {
                             unlockedDeviceId = t.id
                             unlockedPassHash = h
-                            AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔓 端末へアクセス (パス認証OK)", "start")
+                            AccessSecurityManager.logAccessForDevice(
+                                uid, t.id, Build.MODEL,
+                                "🔓 アクセスパスワード認証 成功",
+                                status = "auth_success", authType = "access", authSuccess = true
+                            )
                             updateSelectedTargetText()
                             toast("🔓 認証しました！")
                         } else {
-                            AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔒 パスワード認証失敗", "denied")
+                            AccessSecurityManager.logAccessForDevice(
+                                uid, t.id, Build.MODEL,
+                                "🔒 アクセスパスワード認証 失敗",
+                                status = "auth_failed", authType = "access", authSuccess = false
+                            )
                             toast("❌ パスワードが違います")
                         }
                     }
@@ -359,7 +367,11 @@ class MainActivity : AppCompatActivity() {
             } else {
                 unlockedDeviceId = t.id
                 unlockedPassHash = ""
-                AccessSecurityManager.logAccessForDevice(uid, t.id, Build.MODEL, "🔓 端末へアクセス", "start")
+                AccessSecurityManager.logAccessForDevice(
+                    uid, t.id, Build.MODEL,
+                    "🔓 端末へアクセス (パス保護OFF)",
+                    status = "start", authType = "none"
+                )
                 updateSelectedTargetText()
                 toast("🔓 ${t.name} にアクセスしました")
             }
@@ -437,11 +449,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 val curNotice = snap.getString("notice") ?: ""
-                val curVer = snap.getString("latestVersion") ?: "1.6.3"
+                val curVer = snap.getString("latestVersion") ?: "1.6.4"
                 showAdminAuthPrompt(expectedHash, curNotice, curVer)
             }
             .addOnFailureListener {
-                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.3")
+                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.4")
             }
     }
 
@@ -455,8 +467,23 @@ class MainActivity : AppCompatActivity() {
             .setMessage("全端末共通の管理者パスワードを入力してください。")
             .setView(inp)
             .setPositiveButton("開く") { _, _ ->
+                val uid = auth.currentUser?.uid
                 val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
-                if (enteredHash == expectedHash) {
+                val ok = (enteredHash == expectedHash)
+                if (uid != null) {
+                    val myId = DeviceInfoHelper.getDeviceId(this)
+                    val targetIds = (deviceList.map { it.id } + myId).distinct()
+                    targetIds.forEach { devId ->
+                        AccessSecurityManager.logAccessForDevice(
+                            uid, devId, Build.MODEL,
+                            if (ok) "🛡️ 管理者パスワード認証 成功" else "🛡️ 管理者パスワード認証 失敗",
+                            status = if (ok) "auth_success" else "auth_failed",
+                            authType = "admin",
+                            authSuccess = ok
+                        )
+                    }
+                }
+                if (ok) {
                     showAdminPanelDialog(curNotice, curVer)
                 } else {
                     toast("❌ 管理者パスワードが違います")
@@ -535,7 +562,7 @@ class MainActivity : AppCompatActivity() {
                 val uid = auth.currentUser?.uid ?: return@setPositiveButton toast("ログインしてください")
                 val secMap = mutableMapOf<String, Any>(
                     "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.3" },
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.4" },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val nAdmin = newAdminPassEdit.text.toString().trim()
@@ -760,7 +787,7 @@ class MainActivity : AppCompatActivity() {
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.6.3"
+                    appVersion = d.getString("appVersion") ?: "1.6.4"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -795,16 +822,22 @@ class MainActivity : AppCompatActivity() {
                 updateSelectedTargetText()
             }
 
-        // この端末のアクセス履歴をリアルタイム購読
+        // この端末のアクセス履歴をリアルタイム購読（パスワード成功／失敗バッジ付き）
         val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
         accessLogsListener = db.collection("users").document(uid).collection("devices").document(myId)
-            .collection("access_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(25)
+            .collection("access_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(30)
             .addSnapshotListener { snaps, _ ->
                 val lines = snaps?.documents?.map { doc ->
                     val tStr = (doc.get("createdAt") as? Timestamp)?.toDate()?.let { fmt.format(it) } ?: "たった今"
                     val v = doc.getString("viewerName") ?: "別端末"
                     val a = doc.getString("action") ?: "アクセス"
-                    "・[$tStr] $v — $a"
+                    val authSuccess = doc.getBoolean("authSuccess")
+                    val badge = when (authSuccess) {
+                        true -> "【✅成功】"
+                        false -> "【❌失敗】"
+                        null -> ""
+                    }
+                    "・[$tStr] $badge$v — $a"
                 } ?: emptyList()
                 txtAccessHistory.text = if (lines.isEmpty()) "アクセス履歴はまだありません" else lines.joinToString("\n")
             }
@@ -902,7 +935,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.3" } catch (_: Exception) { "1.6.3" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.4" } catch (_: Exception) { "1.6.4" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

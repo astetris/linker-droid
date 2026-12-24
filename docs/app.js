@@ -26,7 +26,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.3").catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.6.4").catch(() => {});
 }
 
 const $ = (id) => document.getElementById(id);
@@ -74,7 +74,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.6.3";
+let sharedLatestVersion = "1.6.4";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; });
 let pendingGateDevice = null;
@@ -85,7 +85,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.6.3", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.6.4", adminPassHash: "" };
 let adminUnlocked = false;
 let volLockUntil = 0;
 
@@ -187,18 +187,33 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.3"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.4"}`;
   }
 }
 
-function logAccessToDevice(deviceId, action, status = "start") {
+function logAccessToDevice(deviceId, action, status = "start", extra = {}) {
   if (!currentUser || !deviceId) return;
   addDoc(collection(db, "users", currentUser.uid, "devices", deviceId, "access_logs"), {
     viewerName: detectViewerLabel(),
     action,
     status,
+    ...extra,
     createdAt: serverTimestamp()
   }).catch(() => {});
+}
+
+function logAdminAuthResult(ok) {
+  if (!currentUser) return;
+  const targets = unlockedDeviceId ? [unlockedDeviceId] : devices.map((d) => d.id);
+  targets.forEach((id) => {
+    logAccessToDevice(
+      id,
+      ok ? "🛡️ 管理者パスワード認証 成功" : "🛡️ 管理者パスワード認証 失敗",
+      ok ? "auth_success" : "auth_failed",
+      { authType: "admin", authSuccess: !!ok }
+    );
+  });
+}).catch(() => {});
 }
 
 function lockWorkspace(reason) {
@@ -257,11 +272,11 @@ $("passModalOk").onclick = async () => {
     const target = pendingGateDevice;
     pendingGateDevice = null;
     $("passModal").classList.add("hidden");
-    logAccessToDevice(target.id, "🔓 端末へアクセス (パス認証OK)", "start");
+    logAccessToDevice(target.id, "🔓 アクセスパスワード認証 成功", "auth_success", { authType: "access", authSuccess: true });
     openDeviceWorkspace(target, h);
     showToast("🔓 認証しました！");
   } else {
-    logAccessToDevice(pendingGateDevice.id, "🔒 パスワード認証失敗", "denied");
+    logAccessToDevice(pendingGateDevice.id, "🔒 アクセスパスワード認証 失敗", "auth_failed", { authType: "access", authSuccess: false });
     $("passModalErr").textContent = "❌ パスワードが違います";
   }
 };
@@ -303,12 +318,14 @@ $("adminUnlockBtn").onclick = async () => {
   const expected = sharedAdminPassHash || systemConfigCache.adminPassHash || await hashAdminPass(DEFAULT_ADMIN_PASS);
   const entered = await hashAdminPass($("adminPassInput").value.trim());
   if (entered === expected) {
+    logAdminAuthResult(true);
     adminUnlocked = true;
     $("adminAuthBox").classList.add("hidden");
     $("adminBodyBox").classList.remove("hidden");
     fillAdminFields();
     showToast("🛡️ 管理者パネルを開きました");
   } else {
+    logAdminAuthResult(false);
     $("adminAuthErr").textContent = "❌ 管理者パスワードが違います";
   }
 };
@@ -316,7 +333,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.3";
+  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.4";
   $("adminNewAccessPassInput").value = "";
   $("adminNewPassInput").value = "";
   renderAdminDevices();
@@ -358,7 +375,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser) return showToast("ログインしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.6.3";
+    const verVal = $("adminVersionInput").value.trim() || "1.6.4";
     const secPayload = {
       notice: noticeVal,
       latestVersion: verVal,
@@ -438,8 +455,15 @@ function subscribeSelectedDevice(uid, deviceId) {
         const div = document.createElement("div");
         div.className = "item";
         const time = l.createdAt?.toDate ? l.createdAt.toDate().toLocaleString("ja-JP") : "たった今";
-        const color = l.status === "denied" ? "var(--danger)" : l.status === "start" ? "var(--accent)" : "var(--muted)";
-        div.innerHTML = `<div class="item-meta"><strong>${escapeHtml(l.viewerName || "別端末")}</strong><span>${time}</span></div><div style="color:${color};font-weight:700">${escapeHtml(l.action || "アクセス")}</div>`;
+        const isFail = (l.authSuccess === false || l.status === "denied" || l.status === "auth_failed");
+        const isOk = (l.authSuccess === true || l.status === "auth_success");
+        const color = isFail ? "var(--danger)" : isOk ? "var(--success)" : l.status === "start" ? "var(--accent)" : "var(--muted)";
+        const authBadge = isOk
+          ? `<span class="badge" style="color:var(--success);border-color:var(--success)">✅ パス成功</span>`
+          : isFail
+            ? `<span class="badge" style="color:var(--danger);border-color:var(--danger)">❌ パス失敗</span>`
+            : "";
+        div.innerHTML = `<div class="item-meta"><strong>${escapeHtml(l.viewerName || "別端末")}</strong><span>${time}</span></div><div class="row" style="justify-content:space-between"><span style="color:${color};font-weight:700">${escapeHtml(l.action || "アクセス")}</span>${authBadge}</div>`;
         list.appendChild(div);
       });
     }
@@ -473,7 +497,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.6.3";
+      sharedLatestVersion = s.latestVersion || "1.6.4";
     } else {
       sharedAccessPassHash = "";
       sharedAdminPassHash = "";
