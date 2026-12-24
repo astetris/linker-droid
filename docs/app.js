@@ -25,7 +25,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.0").catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.6.1").catch(() => {});
 }
 
 const $ = (id) => document.getElementById(id);
@@ -57,7 +57,6 @@ async function sha256Hex(str) {
 const hashAccessPass = (plain) => plain ? sha256Hex("ld_access_v1:" + plain) : Promise.resolve("");
 const hashAdminPass = (plain) => plain ? sha256Hex("ld_admin_v1:" + plain) : Promise.resolve("");
 
-// テーマ
 const themeSelect = $("themeSelect");
 const savedTheme = localStorage.getItem("ld_theme") || "dark";
 document.documentElement.setAttribute("data-theme", savedTheme);
@@ -67,7 +66,6 @@ themeSelect.onchange = () => {
   localStorage.setItem("ld_theme", themeSelect.value);
 };
 
-// グローバル状態
 let currentUser = null;
 let devices = [];
 let unlockedDeviceId = null;
@@ -80,11 +78,10 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.6.0", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.6.1", adminPassHash: "" };
 let adminUnlocked = false;
 let volLockUntil = 0;
 
-// WebRTC（画面・通話・ライブカメラ共通セッション）
 let rtcPc = null, rtcCtrlDc = null, rtcBgmDc = null;
 let rtcUnsubs = [], statsTimer = null;
 let prevBytes = 0, prevStatsTs = 0;
@@ -112,7 +109,6 @@ function getActiveDevice() {
   return d;
 }
 
-// ===== 認証（Googleポップアップ＋自動リダイレクトフォールバック） =====
 getRedirectResult(auth).catch((e) => {
   if (e?.message) $("authError").textContent = "Googleログイン失敗: " + e.message;
 });
@@ -174,14 +170,13 @@ onAuthStateChanged(auth, (user) => {
   checkLatestRelease();
 });
 
-// ===== 機種選択ゲート ＆ パスワード認証 =====
 function updateGateVsWorkspace() {
   const d = getActiveDevice();
   $("deviceGateCard").classList.toggle("hidden", !!d);
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.0"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.1"}`;
   }
 }
 
@@ -253,7 +248,7 @@ function openDeviceWorkspace(d, passHash) {
   renderDashboard();
 }
 
-// ===== 管理者パネル（パスワード認証で誰でも開閉） =====
+// ===== 管理者パネル（パスワード認証・アクセス履歴消去はここだけ） =====
 $("openAdminBtn").onclick = async () => {
   $("adminAuthErr").textContent = "";
   $("adminPassInput").value = "";
@@ -286,10 +281,19 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   $("adminNoticeInput").value = systemConfigCache.notice || "";
-  $("adminVersionInput").value = systemConfigCache.latestVersion || "1.6.0";
+  $("adminVersionInput").value = systemConfigCache.latestVersion || "1.6.1";
   $("adminNewPassInput").value = "";
   renderAdminDevices();
 }
+
+async function clearDeviceAccessLogsAdmin(deviceId, label) {
+  if (!adminUnlocked || !currentUser) return showToast("管理者認証が必要です");
+  if (!confirm(`「${label}」のアクセス履歴をすべて消去しますか？`)) return;
+  const s = await getDocs(collection(db, "users", currentUser.uid, "devices", deviceId, "access_logs"));
+  for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
+  showToast(`✅ ${label} のアクセス履歴を消去しました`);
+}
+
 function renderAdminDevices() {
   const box = $("adminDeviceList");
   if (!box) return;
@@ -297,15 +301,28 @@ function renderAdminDevices() {
   devices.forEach((d) => {
     const div = document.createElement("div");
     div.className = "item";
-    div.innerHTML = `<strong>${escapeHtml(d.name || d.id)}</strong><div class="muted">${isOnline(d) ? "🟢オンライン" : "⚪オフライン"} / 🔋${d.battery ?? "--"}% / ${d.accessPassEnabled ? "🔒パスON" : "🔓パスOFF"} / v${escapeHtml(d.appVersion || "1.0")}</div>`;
+    div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${escapeHtml(d.name || d.id)}</strong><div class="muted">${isOnline(d) ? "🟢オンライン" : "⚪オフライン"} / 🔋${d.battery ?? "--"}% / ${d.accessPassEnabled ? "🔒パスON" : "🔓パスOFF"} / v${escapeHtml(d.appVersion || "1.0")}</div></div><button class="sm danger del-dev-logs">🗑️ 履歴消去</button></div>`;
+    div.querySelector(".del-dev-logs").onclick = () => clearDeviceAccessLogsAdmin(d.id, d.name || d.id);
     box.appendChild(div);
   });
 }
+
+$("adminClearAllLogsBtn").onclick = async () => {
+  if (!adminUnlocked || !currentUser) return showToast("管理者認証が必要です");
+  if (!devices.length) return showToast("登録端末がありません");
+  if (!confirm(`全端末 (${devices.length}台) のアクセス履歴をすべて消去しますか？`)) return;
+  for (const d of devices) {
+    const s = await getDocs(collection(db, "users", currentUser.uid, "devices", d.id, "access_logs"));
+    for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
+  }
+  showToast("✅ 全端末のアクセス履歴を消去しました");
+};
+
 $("adminSaveBtn").onclick = async () => {
   try {
     const payload = {
       notice: $("adminNoticeInput").value.trim(),
-      latestVersion: $("adminVersionInput").value.trim() || "1.6.0",
+      latestVersion: $("adminVersionInput").value.trim() || "1.6.1",
       updatedAt: serverTimestamp()
     };
     const np = $("adminNewPassInput").value.trim();
@@ -318,7 +335,6 @@ $("adminSaveBtn").onclick = async () => {
   }
 };
 
-// ===== タブ切り替え =====
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -330,7 +346,6 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
   };
 });
 
-// ===== Firestore リアルタイム購読 =====
 function subscribeSelectedDevice(uid, deviceId) {
   deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
   if (!deviceId) { allApps = []; renderApps(); return; }
@@ -489,7 +504,6 @@ async function sendCommand(type, payload = {}, silent = false) {
   if (!silent) showToast("送信しました！");
 }
 
-// ===== WebRTC 共通エンジン（画面共有・音声通話・ビデオ通話・リアルタイムカメラ） =====
 function unlockIosAudioInGesture() {
   try {
     if (!webAudioCtx) {
@@ -821,7 +835,6 @@ async function startRtcSession(mode) {
   }));
 }
 
-// ===== ライブカメラ（ビデオ形式＆見ながらシャッター保存） =====
 $("liveCamStartBtn").onclick = () => {
   liveCamFacing = $("camFacingSelect").value;
   startRtcSession("camera_live");
@@ -851,7 +864,6 @@ $("liveCamSnapBtn").onclick = async () => {
 };
 $("liveCamStopBtn").onclick = () => stopRtcSession(true);
 
-// ===== 画面共有・通話・操作イベント =====
 document.querySelectorAll(".web-pre").forEach((btn) => {
   btn.onclick = () => {
     $("rtcPriority").value = btn.dataset.p;
@@ -939,7 +951,6 @@ $("webCamFlipBtn").onclick = async () => {
   } catch (e) { showToast("カメラ切替失敗: " + e.message); }
 };
 
-// 遠隔操作バー（ナビ・音量・点灯・文字）
 document.querySelectorAll(".nav-btn").forEach((b) => {
   b.onclick = () => { sendRtcControl({ type: "nav", action: b.dataset.key }, "remote_nav", { action: b.dataset.key }); showToast(`操作送信: ${b.textContent}`); };
 });
@@ -960,7 +971,6 @@ $("remoteTextBtn").onclick = () => {
   showToast("文字を送信しました");
 };
 
-// 画面タッチ＆スワイプ
 const rv = $("remoteVideo");
 let vd = null;
 function getVidRatio(ev) {
@@ -989,7 +999,6 @@ rv.addEventListener("pointerup", (e) => {
   vd = null;
 });
 
-// ===== ダッシュボード音量・通知・アプリ・その他 =====
 const lockVol = () => { volLockUntil = Date.now() + 2500; };
 $("volMediaRange").oninput = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; };
 $("volMediaRange").onchange = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
@@ -1020,14 +1029,6 @@ $("camSnapBtn").onclick = () => sendCommand("camera_snap", { facing: $("camFacin
 $("ttsSendBtn").onclick = () => { const t = $("ttsInput").value.trim(); if (t) { sendCommand("speak_text", { text: t }); $("ttsInput").value = ""; } };
 $("recStartBtn").onclick = () => sendCommand("record_audio", { seconds: Number($("recSecSelect").value) || 5 });
 $("syncAppsBtn").onclick = () => sendCommand("sync_apps");
-
-$("clearAccessLogsBtn").onclick = async () => {
-  const d = getActiveDevice();
-  if (!d || !currentUser || !confirm("この端末のアクセス履歴をすべて消去しますか？")) return;
-  const s = await getDocs(collection(db, "users", currentUser.uid, "devices", d.id, "access_logs"));
-  for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
-  showToast("アクセス履歴を消去しました");
-};
 
 function renderNotifs() {
   const kw = $("notifSearchInput").value.trim().toLowerCase();

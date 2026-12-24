@@ -24,6 +24,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -225,23 +226,6 @@ class MainActivity : AppCompatActivity() {
             syncAccessPassUi()
             refreshServiceStatus()
             toast("🔒 パスワードを保存しました（${if (wantOn) "ON" else "OFF"}）")
-        }
-
-        // アクセス履歴消去
-        findViewById<Button>(R.id.btnClearAccessHistory).setOnClickListener {
-            val uid = auth.currentUser?.uid ?: return@setOnClickListener
-            AlertDialog.Builder(this)
-                .setTitle("アクセス履歴の消去")
-                .setMessage("この端末に記録されたアクセス履歴をすべて削除しますか？")
-                .setPositiveButton("削除") { _, _ ->
-                    val myId = DeviceInfoHelper.getDeviceId(this)
-                    db.collection("users").document(uid).collection("devices").document(myId)
-                        .collection("access_logs").get().addOnSuccessListener { snaps ->
-                            snaps.documents.forEach { it.reference.delete() }
-                            toast("履歴を消去しました")
-                        }
-                }
-                .setNegativeButton("キャンセル", null).show()
         }
 
         // ホスト側 共有・通話スイッチ
@@ -459,7 +443,7 @@ class MainActivity : AppCompatActivity() {
             val expectedHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() }
                 ?: AccessSecurityManager.defaultAdminHash()
             val curNotice = snap.getString("notice") ?: ""
-            val curVer = snap.getString("latestVersion") ?: "1.6.0"
+            val curVer = snap.getString("latestVersion") ?: "1.6.1"
 
             val inp = EditText(this).apply {
                 hint = "管理者パスワードを入力"
@@ -485,38 +469,68 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAdminPanelDialog(curNotice: String, curVer: String) {
+        val scroll = ScrollView(this)
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(42, 24, 42, 10)
+            setPadding(42, 24, 42, 14)
         }
         val noticeEdit = EditText(this).apply { hint = "全端末向けお知らせバナー"; setText(curNotice) }
-        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.6.0)"; setText(curVer) }
+        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.6.1)"; setText(curVer) }
         val newPassEdit = EditText(this).apply {
             hint = "新しい管理者パスワード（空欄で変更なし）"
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
         }
-        val devSummary = TextView(this).apply {
-            textSize = 12f
-            setPadding(0, 16, 0, 0)
-            text = "📱 登録端末 (${deviceList.size}台):\n" + deviceList.joinToString("\n") {
-                "・${it.name} (${if (it.online) "オンライン" else "オフライン"} / 🔋${it.battery}% / v${it.appVersion})"
-            }
-        }
+
         container.addView(TextView(this).apply { text = "📢 お知らせ" })
         container.addView(noticeEdit)
         container.addView(TextView(this).apply { text = "📦 推奨バージョン" })
         container.addView(verEdit)
         container.addView(TextView(this).apply { text = "🔑 管理者パスワード変更" })
         container.addView(newPassEdit)
-        container.addView(devSummary)
+
+        container.addView(TextView(this).apply {
+            text = "\n📜 アクセス履歴の管理（管理者専用）"
+            textSize = 14f
+            setPadding(0, 12, 0, 6)
+        })
+
+        val myId = DeviceInfoHelper.getDeviceId(this)
+        val targets = if (deviceList.isNotEmpty()) deviceList.map { it.id to "${it.name} (${if (it.online) "🟢" else "⚪"} / 🔋${it.battery}% / v${it.appVersion})" }
+        else listOf(myId to "この端末 (${Build.MODEL})")
+
+        targets.forEach { (devId, label) ->
+            container.addView(TextView(this).apply {
+                text = "・$label"
+                textSize = 12f
+                setPadding(0, 6, 0, 2)
+            })
+            container.addView(Button(this).apply {
+                text = "🗑️ この端末のアクセス履歴を消去"
+                textSize = 11f
+                setOnClickListener { clearAccessLogsAsAdmin(listOf(devId), label.substringBefore(" (")) }
+            })
+        }
+
+        container.addView(Button(this).apply {
+            text = "🗑️ 全端末のアクセス履歴を一括消去"
+            textSize = 12f
+            setBackgroundColor(Color.parseColor("#E11D48"))
+            setTextColor(Color.WHITE)
+            setOnClickListener {
+                val allIds = (deviceList.map { it.id } + myId).distinct()
+                clearAccessLogsAsAdmin(allIds, "全端末 (${allIds.size}台)")
+            }
+        })
+
+        scroll.addView(container)
 
         AlertDialog.Builder(this)
             .setTitle("🛡️ 管理者パネル")
-            .setView(container)
+            .setView(scroll)
             .setPositiveButton("保存") { _, _ ->
                 val map = mutableMapOf<String, Any>(
                     "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.0" },
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.1" },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val np = newPassEdit.text.toString().trim()
@@ -528,6 +542,25 @@ class MainActivity : AppCompatActivity() {
                     .addOnFailureListener { e -> toast("保存失敗: ${e.message}") }
             }
             .setNegativeButton("閉じる", null)
+            .show()
+    }
+
+    private fun clearAccessLogsAsAdmin(deviceIds: List<String>, label: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (deviceIds.isEmpty()) return toast("対象端末がありません")
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ アクセス履歴の消去（管理者）")
+            .setMessage("$label のアクセス履歴をすべて消去しますか？")
+            .setPositiveButton("消去する") { _, _ ->
+                deviceIds.distinct().forEach { devId ->
+                    db.collection("users").document(uid).collection("devices").document(devId)
+                        .collection("access_logs").get().addOnSuccessListener { snaps ->
+                            snaps.documents.forEach { it.reference.delete() }
+                        }
+                }
+                toast("✅ $label のアクセス履歴を消去しました")
+            }
+            .setNegativeButton("キャンセル", null)
             .show()
     }
 
@@ -701,7 +734,7 @@ class MainActivity : AppCompatActivity() {
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.6.0"
+                    appVersion = d.getString("appVersion") ?: "1.6.1"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -827,7 +860,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.0" } catch (_: Exception) { "1.6.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.1" } catch (_: Exception) { "1.6.1" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.6.0 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.6.1 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -97,9 +97,7 @@
       background: #020617; border: 2px solid var(--border); border-radius: 16px;
       display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; overflow: hidden; position: relative;
     }
-    #remoteVideo, #liveCamVideo {
-      max-width: 100%; max-height: 70vh; border-radius: 10px; background: #000;
-    }
+    #remoteVideo, #liveCamVideo { max-width: 100%; max-height: 70vh; border-radius: 10px; background: #000; }
     #remoteVideo { cursor: crosshair; touch-action: none; user-select: none; }
     .hud-pill {
       display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
@@ -131,7 +129,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.6.0</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.6.1</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -162,7 +160,7 @@
   </div>
 </div>
 
-<!-- 管理者認証＆パネルモーダル（パスワードで開閉） -->
+<!-- 管理者認証＆パネルモーダル（パスワードで開閉・履歴消去はここだけ） -->
 <div id="adminModal" class="modal-bg hidden">
   <div class="modal-box">
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
@@ -179,12 +177,13 @@
       <label>📢 全端末向けお知らせバナー</label>
       <input id="adminNoticeInput" type="text" placeholder="お知らせ（空欄で非表示）" />
       <label>📦 推奨バージョン</label>
-      <input id="adminVersionInput" type="text" placeholder="1.6.0" />
+      <input id="adminVersionInput" type="text" placeholder="1.6.1" />
       <label>🔑 管理者パスワード変更（空欄で変更なし）</label>
       <input id="adminNewPassInput" type="password" placeholder="新しい管理者パスワード" />
       <button id="adminSaveBtn" class="primary mt" style="width:100%">💾 設定を保存</button>
-      <h4 style="margin:16px 0 6px">📱 登録端末一覧</h4>
+      <h4 style="margin:16px 0 6px">📱 登録端末一覧＆アクセス履歴管理</h4>
       <div id="adminDeviceList" class="list" style="max-height:220px"></div>
+      <button id="adminClearAllLogsBtn" class="danger mt" style="width:100%">🗑️ 全端末のアクセス履歴を一括消去</button>
     </div>
   </div>
 </div>
@@ -195,7 +194,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.6.0</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.6.1</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -225,7 +224,7 @@
         </a>
       </div>
       <div id="deviceGateList" class="gate-grid"></div>
-      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.6.0」で同じアカウントにログインし「常駐ON」にしてください。</p>
+      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.6.1」で同じアカウントにログインし「常駐ON」にしてください。</p>
     </div>
 
     <!-- ステップ2：機種選択＆認証後に展開される全機能ワークスペース -->
@@ -433,12 +432,12 @@
         </div>
       </section>
 
-      <!-- 4. アクセス履歴 -->
+      <!-- 4. アクセス履歴（閲覧専用・消去は管理者パネルのみ） -->
       <section id="tab-history" class="tab-panel hidden">
         <div class="card">
           <div class="row" style="justify-content:space-between">
             <h3 style="margin:0">📜 この端末へのアクセス履歴</h3>
-            <button id="clearAccessLogsBtn" class="sm danger">🗑️ 履歴消去</button>
+            <span class="badge">🔒 消去は管理者パネルのみ</span>
           </div>
           <p class="muted mt">誰がいつ画面共有・通話・カメラ・操作にアクセスしたか（パスワード失敗含む）がリアルタイムで記録されます。</p>
           <div id="accessLogList" class="list"></div>
@@ -555,6 +554,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.6.0"></script>
+<script type="module" src="app.js?v=1.6.1"></script>
 </body>
 </html>

@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.0 パス保護・ライブカメラ・履歴・統合管理"
+            android:text="LinkerDroid v1.6.1 履歴保護・管理者専用消去"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -161,7 +161,7 @@
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
                         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📜 この端末へのアクセス履歴" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-                        <Button android:id="@+id/btnClearAccessHistory" android:layout_width="wrap_content" android:layout_height="34dp" android:text="履歴消去" android:textSize="11sp" />
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔒 消去は管理者のみ" android:textColor="#94A3B8" android:textSize="11sp" />
                     </LinearLayout>
                     <TextView android:id="@+id/txtAccessHistory" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="アクセス履歴はまだありません" android:textColor="#CBD5E1" android:textSize="12sp" />
                 </LinearLayout>
