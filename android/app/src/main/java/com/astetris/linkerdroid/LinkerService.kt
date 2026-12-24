@@ -80,6 +80,7 @@ class LinkerService : Service() {
     private var fileServer: LocalFileServer? = null
     private var cmdListener: ListenerRegistration? = null
     private var alertListener: ListenerRegistration? = null
+    private var securityListener: ListenerRegistration? = null
     private var alarmPlayer: MediaPlayer? = null
     private var flashJob: Job? = null
     private var tts: TextToSpeech? = null
@@ -253,6 +254,7 @@ class LinkerService : Service() {
             isRunning = true
             fileServer = LocalFileServer(this, PORT, token).also { it.start() }
             startAlertSettingsListener(uid)
+            startSecurityListener(uid)
             startHeartbeat(uid, token)
             startCallGuardLoop()
             startCommandListener(uid)
@@ -266,6 +268,16 @@ class LinkerService : Service() {
                 delay(1500)
             }
         }
+    }
+
+    private fun startSecurityListener(uid: String) {
+        securityListener?.remove()
+        securityListener = db.collection("users").document(uid).collection("settings").document("security")
+            .addSnapshotListener { snap, _ ->
+                val h = snap?.getString("accessPassHash") ?: ""
+                AccessSecurityManager.updateSharedAccessPassHash(this, h)
+                pushNow(uid)
+            }
     }
 
     private fun startAlertSettingsListener(uid: String) {
@@ -534,7 +546,7 @@ class LinkerService : Service() {
         WebRtcScreenHost.onAccessStateChanged = null
         WebRtcScreenHost.stopCapture()
         stopFindAlarm()
-        cmdListener?.remove(); alertListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
+        cmdListener?.remove(); alertListener?.remove(); securityListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
             db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))
                 .set(mapOf("online" to false, "screenSharing" to false, "isBeingViewed" to false), SetOptions.merge())

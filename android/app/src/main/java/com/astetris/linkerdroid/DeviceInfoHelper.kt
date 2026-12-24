@@ -78,12 +78,12 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.1" } catch (_: Exception) { "1.6.1" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.2" } catch (_: Exception) { "1.6.2" }
         val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         val dndOk = try { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted } catch (_: Exception) { false }
 
         val passEnabled = AccessSecurityManager.isAccessPassEnabled(context)
-        val passHash = if (passEnabled) AccessSecurityManager.getAccessPassHash(context) else ""
+        val passHash = if (passEnabled) AccessSecurityManager.getEffectiveAccessPassHash(context) else ""
 
         return hashMapOf(
             "name" to "${Build.MANUFACTURER} ${Build.MODEL}",

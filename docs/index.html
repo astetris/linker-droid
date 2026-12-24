@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.6.1 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.6.2 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -129,7 +129,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.6.1</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.6.2</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -150,7 +150,7 @@
 <div id="passModal" class="modal-bg hidden">
   <div class="modal-box">
     <h3 id="passModalTitle" style="margin:0 0 8px">🔒 パスワード認証</h3>
-    <p id="passModalDesc" class="muted">この端末はパスワード保護されています。設定したパスワードを入力してください。</p>
+    <p id="passModalDesc" class="muted">この端末はパスワード保護されています。全端末共通パスワードを入力してください。</p>
     <input id="passModalInput" type="password" placeholder="アクセスパスワードを入力" class="mt" />
     <p id="passModalErr" class="muted mt" style="color:var(--danger)"></p>
     <div class="row mt" style="justify-content:flex-end">
@@ -178,7 +178,9 @@
       <input id="adminNoticeInput" type="text" placeholder="お知らせ（空欄で非表示）" />
       <label>📦 推奨バージョン</label>
       <input id="adminVersionInput" type="text" placeholder="1.6.1" />
-      <label>🔑 管理者パスワード変更（空欄で変更なし）</label>
+      <label>🔐 全端末共通アクセスパスワード変更（空欄で変更なし）</label>
+      <input id="adminNewAccessPassInput" type="password" placeholder="新しい共通アクセスパスワード" />
+      <label>🛡️ 管理者パスワード変更（空欄で変更なし）</label>
       <input id="adminNewPassInput" type="password" placeholder="新しい管理者パスワード" />
       <button id="adminSaveBtn" class="primary mt" style="width:100%">💾 設定を保存</button>
       <h4 style="margin:16px 0 6px">📱 登録端末一覧＆アクセス履歴管理</h4>
@@ -194,7 +196,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.6.1</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.6.2</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -224,7 +226,7 @@
         </a>
       </div>
       <div id="deviceGateList" class="gate-grid"></div>
-      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.6.1」で同じアカウントにログインし「常駐ON」にしてください。</p>
+      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.6.2」で同じアカウントにログインし「常駐ON」にしてください。</p>
     </div>
 
     <!-- ステップ2：機種選択＆認証後に展開される全機能ワークスペース -->
@@ -554,6 +556,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.6.1"></script>
+<script type="module" src="app.js?v=1.6.2"></script>
 </body>
 </html>

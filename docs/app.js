@@ -17,6 +17,7 @@ const firebaseConfig = {
 };
 
 const REPO_API = "https://api.github.com/repos/astetris/linker-droid/releases/latest";
+const DEFAULT_ACCESS_PASS = "1246";
 const DEFAULT_ADMIN_PASS = "admin1246";
 
 const app = initializeApp(firebaseConfig);
@@ -25,7 +26,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.1").catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.6.2").catch(() => {});
 }
 
 const $ = (id) => document.getElementById(id);
@@ -70,6 +71,9 @@ let currentUser = null;
 let devices = [];
 let unlockedDeviceId = null;
 let unlockedPassHash = "";
+let sharedAccessPassHash = "";
+let defaultAccessPassHash = "";
+hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; });
 let pendingGateDevice = null;
 
 let unsubs = [];
@@ -78,7 +82,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.6.1", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.6.2", adminPassHash: "" };
 let adminUnlocked = false;
 let volLockUntil = 0;
 
@@ -98,12 +102,16 @@ function isOnline(d) {
   const ts = d.lastSeen?.toMillis ? d.lastSeen.toMillis() : 0;
   return (Date.now() - ts) < 95000;
 }
+function getExpectedAccessHashSync(d) {
+  return sharedAccessPassHash || d?.accessPassHash || defaultAccessPassHash || "";
+}
 function getActiveDevice() {
   if (!unlockedDeviceId) return null;
   const d = devices.find((x) => x.id === unlockedDeviceId) || null;
   if (!d) return null;
-  if (d.accessPassEnabled && d.accessPassHash && unlockedPassHash !== d.accessPassHash) {
-    lockWorkspace("相手端末のパスワードが変更されました。再認証してください。");
+  const expected = getExpectedAccessHashSync(d);
+  if (d.accessPassEnabled && expected && unlockedPassHash !== expected) {
+    lockWorkspace("共通アクセスパスワードが変更されました。再認証してください。");
     return null;
   }
   return d;
@@ -176,7 +184,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.1"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.2"}`;
   }
 }
 
@@ -211,7 +219,7 @@ function renderDeviceGate() {
 }
 
 function attemptUnlockDevice(d) {
-  if (d.accessPassEnabled && d.accessPassHash) {
+  if (d.accessPassEnabled) {
     pendingGateDevice = d;
     $("passModalTitle").textContent = `🔒 パスワード認証 (${d.name || d.model})`;
     $("passModalInput").value = "";
@@ -228,7 +236,8 @@ $("passModalOk").onclick = async () => {
   if (!pendingGateDevice) return;
   const plain = $("passModalInput").value.trim();
   const h = await hashAccessPass(plain);
-  if (h === pendingGateDevice.accessPassHash) {
+  const expected = sharedAccessPassHash || pendingGateDevice.accessPassHash || await hashAccessPass(DEFAULT_ACCESS_PASS);
+  if (h === expected) {
     const target = pendingGateDevice;
     pendingGateDevice = null;
     $("passModal").classList.add("hidden");
@@ -281,7 +290,8 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   $("adminNoticeInput").value = systemConfigCache.notice || "";
-  $("adminVersionInput").value = systemConfigCache.latestVersion || "1.6.1";
+  $("adminVersionInput").value = systemConfigCache.latestVersion || "1.6.2";
+  $("adminNewAccessPassInput").value = "";
   $("adminNewPassInput").value = "";
   renderAdminDevices();
 }
@@ -322,12 +332,18 @@ $("adminSaveBtn").onclick = async () => {
   try {
     const payload = {
       notice: $("adminNoticeInput").value.trim(),
-      latestVersion: $("adminVersionInput").value.trim() || "1.6.1",
+      latestVersion: $("adminVersionInput").value.trim() || "1.6.2",
       updatedAt: serverTimestamp()
     };
     const np = $("adminNewPassInput").value.trim();
     if (np) payload.adminPassHash = await hashAdminPass(np);
     await setDoc(doc(db, "system", "config"), payload, { merge: true });
+    const nap = $("adminNewAccessPassInput").value.trim();
+    if (nap && currentUser) {
+      const ah = await hashAccessPass(nap);
+      await setDoc(doc(db, "users", currentUser.uid, "settings", "security"), { accessPassHash: ah, updatedAt: serverTimestamp() }, { merge: true });
+    }
+    $("adminNewAccessPassInput").value = "";
     $("adminNewPassInput").value = "";
     showToast("💾 管理者設定を保存しました");
   } catch (e) {
@@ -396,6 +412,11 @@ function subscribeBase(uid) {
     }
     if (allNotifs.length > 0) lastNotifId = allNotifs[0].id;
     renderNotifs();
+  }));
+
+  unsubs.push(onSnapshot(doc(db, "users", uid, "settings", "security"), (snap) => {
+    sharedAccessPassHash = snap.exists() ? (snap.data().accessPassHash || "") : "";
+    if (unlockedDeviceId) getActiveDevice();
   }));
 
   unsubs.push(onSnapshot(doc(db, "users", uid, "settings", "alerts"), (snap) => {

@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.1 履歴保護・管理者専用消去"
+            android:text="LinkerDroid v1.6.2 全端末共通パスワード"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -136,15 +136,12 @@
                     <Button android:id="@+id/btnStopAlarm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#F43F5E" android:text="🔕 アラーム・ライトを停止" android:textColor="#FFFFFF" />
                 </LinearLayout>
 
-                <!-- アクセスパスワード保護カード（オンオフ可） -->
+                <!-- アクセスパスワード保護カード（全端末共通パス・ON/OFFのみ） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔐 アクセスパスワード保護" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔐 アクセスパスワード保護（全端末共通）" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
                     <TextView android:id="@+id/txtAccessPassState" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="現在：🔓 OFF（パスワード不要でアクセス可）" android:textColor="#94A3B8" android:textSize="12sp" />
-                    <Switch android:id="@+id/swAccessPassEnabled" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔒 他端末アクセス時にパスワードを要求する" android:textColor="#E2E8F0" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
-                        <EditText android:id="@+id/editAccessPass" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="アクセス用パスワードを設定..." android:inputType="textPassword" android:textColor="#FFFFFF" android:textColorHint="#64748B" />
-                        <Button android:id="@+id/btnSaveAccessPass" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:text="保存" android:textColor="#06101F" />
-                    </LinearLayout>
+                    <Switch android:id="@+id/swAccessPassEnabled" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔒 他端末アクセス時に共通パスワードを要求する" android:textColor="#E2E8F0" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="※パスワードは全端末共通です（変更は管理者パネルから）" android:textColor="#64748B" android:textSize="11sp" />
                 </LinearLayout>
 
                 <!-- 共有＆通話スイッチ -->
