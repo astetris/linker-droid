@@ -20,16 +20,27 @@ const REPO_API = "https://api.github.com/repos/astetris/linker-droid/releases/la
 const DEFAULT_ACCESS_PASS = "1246";
 const DEFAULT_ADMIN_PASS = "admin1246";
 
+const $ = (id) => document.getElementById(id);
+
+function showWebError(msg) {
+  const b = $("webErrorBanner"), t = $("webErrorText");
+  if (b && t) { t.textContent = "⚠️ " + msg; b.classList.remove("hidden"); }
+}
+if ($("webErrorClose")) $("webErrorClose").onclick = () => $("webErrorBanner")?.classList.add("hidden");
+window.addEventListener("error", (e) => showWebError(e.message || "実行エラー"));
+window.addEventListener("unhandledrejection", (e) => showWebError(e.reason?.message || String(e.reason || "非同期エラー")));
+
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.5").catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.6.5&fix=2").then((reg) => {
+    try { reg.update(); } catch {}
+  }).catch(() => {});
 }
 
-const $ = (id) => document.getElementById(id);
 let toastTimer;
 function showToast(msg) {
   const el = $("toast");
@@ -76,7 +87,7 @@ let sharedAdminPassHash = "";
 let sharedNotice = "";
 let sharedLatestVersion = "1.6.5";
 let defaultAccessPassHash = "";
-hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; });
+hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
 
 let unsubs = [];
@@ -89,6 +100,7 @@ let systemConfigCache = { notice: "", latestVersion: "1.6.5", adminPassHash: "" 
 let adminUnlocked = false;
 let volLockUntil = 0;
 
+// WebRTC 状態
 let rtcPc = null, rtcCtrlDc = null, rtcBgmDc = null;
 let rtcUnsubs = [], statsTimer = null;
 let prevBytes = 0, prevStatsTs = 0;
@@ -120,6 +132,7 @@ function getActiveDevice() {
   return d;
 }
 
+// ===== ログイン処理 =====
 getRedirectResult(auth).catch((e) => {
   if (e?.message) $("authError").textContent = "Googleログイン失敗: " + e.message;
 });
@@ -149,9 +162,9 @@ $("signupBtn").onclick = async () => {
 };
 
 function clearAllUnsubs() {
-  unsubs.forEach((f) => f && f()); unsubs = [];
-  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
-  stopRtcSession(true);
+  unsubs.forEach((f) => { try { f && f(); } catch {} }); unsubs = [];
+  deviceUnsubs.forEach((f) => { try { f && f(); } catch {} }); deviceUnsubs = [];
+  stopRtcSession(true, true);
 }
 const doLogout = async () => {
   clearAllUnsubs();
@@ -181,14 +194,51 @@ onAuthStateChanged(auth, (user) => {
   checkLatestRelease();
 });
 
-function updateGateVsWorkspace() {
-  const d = getActiveDevice();
-  $("deviceGateCard").classList.toggle("hidden", !!d);
-  $("workspaceView").classList.toggle("hidden", !d);
-  if (d) {
-    $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.5"}`;
-  }
+// ===== 機種選択ゲート・パスワード認証・スマホ毎設定保存 =====
+function devPrefKey(devId) { return "ld_dev_prefs_v1_" + devId; }
+
+function loadWebDevicePrefs(devId) {
+  if (!devId) return;
+  try {
+    const raw = localStorage.getItem(devPrefKey(devId));
+    const p = raw ? JSON.parse(raw) : {};
+    $("rtcViewOnly").value = p.rtcViewOnly || "control";
+    $("rtcPriority").value = p.rtcPriority || "smooth";
+    $("rtcRes").value = String(p.rtcRes || "720");
+    $("rtcFps").value = String(p.rtcFps || "60");
+    $("camFacingSelect").value = p.camFacing || "back";
+    $("camFlashCheck").checked = !!p.camFlash;
+    $("recSecSelect").value = String(p.recSec || "5");
+    webViewOnly = ($("rtcViewOnly").value === "view");
+    webBgmOn = (p.webBgmOn !== undefined) ? !!p.webBgmOn : true;
+    webMicOn = !!p.webMicOn;
+    webCamOn = !!p.webCamOn;
+    webCamFacing = p.webCamFacing || "user";
+    liveCamFacing = p.camFacing || "back";
+    refreshWebCallUi();
+    const targetTab = (p.lastTab && $("tab-" + p.lastTab)) ? p.lastTab : "dashboard";
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === targetTab));
+    document.querySelectorAll(".tab-panel").forEach((el) => el.classList.toggle("hidden", el.id !== "tab-" + targetTab));
+  } catch {}
+}
+
+function saveWebDevicePrefs(devId = unlockedDeviceId) {
+  if (!devId) return;
+  try {
+    const activeTabBtn = document.querySelector(".tab-btn.active");
+    const data = {
+      rtcViewOnly: $("rtcViewOnly").value || "control",
+      rtcPriority: $("rtcPriority").value || "smooth",
+      rtcRes: $("rtcRes").value || "720",
+      rtcFps: $("rtcFps").value || "60",
+      webBgmOn, webMicOn, webCamOn, webCamFacing,
+      camFacing: $("camFacingSelect").value || liveCamFacing || "back",
+      camFlash: !!$("camFlashCheck").checked,
+      recSec: $("recSecSelect").value || "5",
+      lastTab: activeTabBtn?.dataset?.tab || "dashboard"
+    };
+    localStorage.setItem(devPrefKey(devId), JSON.stringify(data));
+  } catch {}
 }
 
 function logAccessToDevice(deviceId, action, status = "start", extra = {}) {
@@ -213,14 +263,24 @@ function logAdminAuthResult(ok) {
       { authType: "admin", authSuccess: !!ok }
     );
   });
-}).catch(() => {});
+}
+
+function updateGateVsWorkspace() {
+  const d = getActiveDevice();
+  $("deviceGateCard").classList.toggle("hidden", !!d);
+  $("workspaceView").classList.toggle("hidden", !d);
+  if (d) {
+    $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.5"}`;
+  }
 }
 
 function lockWorkspace(reason) {
   const prevId = unlockedDeviceId;
   if (prevId) logAccessToDevice(prevId, "🔒 アクセス終了", "end");
-  stopRtcSession(true);
-  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
+  stopRtcSession(true, true);
+  stopWebLocalTracks();
+  deviceUnsubs.forEach((f) => { try { f && f(); } catch {} }); deviceUnsubs = [];
   unlockedDeviceId = null;
   unlockedPassHash = "";
   updateGateVsWorkspace();
@@ -257,7 +317,7 @@ function attemptUnlockDevice(d) {
     $("passModal").classList.remove("hidden");
     setTimeout(() => $("passModalInput").focus(), 50);
   } else {
-    logAccessToDevice(d.id, "🔓 端末へアクセス", "start");
+    logAccessToDevice(d.id, "🔓 端末へアクセス (パス保護OFF)", "start", { authType: "none" });
     openDeviceWorkspace(d, "");
   }
 }
@@ -282,55 +342,6 @@ $("passModalOk").onclick = async () => {
 };
 $("passModalInput").onkeydown = (e) => { if (e.key === "Enter") $("passModalOk").click(); };
 
-function devPrefKey(devId) { return "ld_dev_prefs_v1_" + devId; }
-
-function loadWebDevicePrefs(devId) {
-  if (!devId) return;
-  try {
-    const raw = localStorage.getItem(devPrefKey(devId));
-    const p = raw ? JSON.parse(raw) : {};
-    if ($("rtcViewOnly")) $("rtcViewOnly").value = p.rtcViewOnly || "control";
-    if ($("rtcPriority")) $("rtcPriority").value = p.rtcPriority || "smooth";
-    if ($("rtcRes")) $("rtcRes").value = String(p.rtcRes || "720");
-    if ($("rtcFps")) $("rtcFps").value = String(p.rtcFps || "60");
-    if ($("camFacingSelect")) $("camFacingSelect").value = p.camFacing || "back";
-    if ($("camFlashCheck")) $("camFlashCheck").checked = !!p.camFlash;
-    if ($("recSecSelect")) $("recSecSelect").value = String(p.recSec || "5");
-    webViewOnly = ($("rtcViewOnly")?.value === "view");
-    webBgmOn = (p.webBgmOn !== undefined) ? !!p.webBgmOn : true;
-    webMicOn = !!p.webMicOn;
-    webCamOn = !!p.webCamOn;
-    webCamFacing = p.webCamFacing || "user";
-    liveCamFacing = p.camFacing || "back";
-    refreshWebCallUi();
-    const targetTab = (p.lastTab && $("tab-" + p.lastTab)) ? p.lastTab : "dashboard";
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b.dataset.tab === targetTab));
-    document.querySelectorAll(".tab-panel").forEach((el) => el.classList.toggle("hidden", el.id !== "tab-" + targetTab));
-  } catch {}
-}
-
-function saveWebDevicePrefs(devId = unlockedDeviceId) {
-  if (!devId) return;
-  try {
-    const activeTabBtn = document.querySelector(".tab-btn.active");
-    const data = {
-      rtcViewOnly: $("rtcViewOnly")?.value || "control",
-      rtcPriority: $("rtcPriority")?.value || "smooth",
-      rtcRes: $("rtcRes")?.value || "720",
-      rtcFps: $("rtcFps")?.value || "60",
-      webBgmOn,
-      webMicOn,
-      webCamOn,
-      webCamFacing,
-      camFacing: $("camFacingSelect")?.value || liveCamFacing || "back",
-      camFlash: !!$("camFlashCheck")?.checked,
-      recSec: $("recSecSelect")?.value || "5",
-      lastTab: activeTabBtn?.dataset?.tab || "dashboard"
-    };
-    localStorage.setItem(devPrefKey(devId), JSON.stringify(data));
-  } catch {}
-}
-
 function openDeviceWorkspace(d, passHash) {
   unlockedDeviceId = d.id;
   unlockedPassHash = passHash;
@@ -340,8 +351,8 @@ function openDeviceWorkspace(d, passHash) {
   renderDashboard();
 }
 
-// ===== 管理者パネル（パスワード認証・アクセス履歴消去はここだけ） =====
-$("openAdminBtn").onclick = async () => {
+// ===== 管理者パネル =====
+$("openAdminBtn").onclick = () => {
   $("adminAuthErr").textContent = "";
   $("adminPassInput").value = "";
   $("adminModal").classList.remove("hidden");
@@ -426,11 +437,7 @@ $("adminSaveBtn").onclick = async () => {
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
     const verVal = $("adminVersionInput").value.trim() || "1.6.5";
-    const secPayload = {
-      notice: noticeVal,
-      latestVersion: verVal,
-      updatedAt: serverTimestamp()
-    };
+    const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) {
       const admHash = await hashAdminPass(np);
@@ -455,22 +462,8 @@ $("adminSaveBtn").onclick = async () => {
     showToast("❌ 保存エラー: " + e.message);
   }
 };
-    const np = $("adminNewPassInput").value.trim();
-    if (np) payload.adminPassHash = await hashAdminPass(np);
-    await setDoc(doc(db, "system", "config"), payload, { merge: true });
-    const nap = $("adminNewAccessPassInput").value.trim();
-    if (nap && currentUser) {
-      const ah = await hashAccessPass(nap);
-      await setDoc(doc(db, "users", currentUser.uid, "settings", "security"), { accessPassHash: ah, updatedAt: serverTimestamp() }, { merge: true });
-    }
-    $("adminNewAccessPassInput").value = "";
-    $("adminNewPassInput").value = "";
-    showToast("💾 管理者設定を保存しました");
-  } catch (e) {
-    showToast("保存エラー: " + e.message);
-  }
-};
 
+// ===== タブ切り替え =====
 document.querySelectorAll(".tab-btn").forEach((btn) => {
   btn.onclick = () => {
     document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -478,19 +471,20 @@ document.querySelectorAll(".tab-btn").forEach((btn) => {
     btn.classList.add("active");
     $("tab-" + btn.dataset.tab).classList.remove("hidden");
     saveWebDevicePrefs();
-    if (btn.dataset.tab !== "remote" && activeSessionMode !== "camera_live") stopRtcSession(true);
-    if (btn.dataset.tab !== "camera" && activeSessionMode === "camera_live") stopRtcSession(true);
+    if (btn.dataset.tab !== "remote" && rtcPc && activeSessionMode !== "camera_live") stopRtcSession(true, true);
+    if (btn.dataset.tab !== "camera" && rtcPc && activeSessionMode === "camera_live") stopRtcSession(true, true);
   };
 });
 
+// ===== Firestore リアルタイム購読 =====
 function subscribeSelectedDevice(uid, deviceId) {
-  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
+  deviceUnsubs.forEach((f) => { try { f && f(); } catch {} }); deviceUnsubs = [];
   if (!deviceId) { allApps = []; renderApps(); return; }
 
   deviceUnsubs.push(onSnapshot(doc(db, "users", uid, "devices", deviceId, "meta", "apps"), (snap) => {
     allApps = snap.exists() ? (snap.data().items || []) : [];
     renderApps();
-  }));
+  }, () => {}));
 
   deviceUnsubs.push(onSnapshot(
     query(collection(db, "users", uid, "devices", deviceId, "access_logs"), orderBy("createdAt", "desc"), limit(30)),
@@ -517,7 +511,8 @@ function subscribeSelectedDevice(uid, deviceId) {
         div.innerHTML = `<div class="item-meta"><strong>${escapeHtml(l.viewerName || "別端末")}</strong><span>${time}</span></div><div class="row" style="justify-content:space-between"><span style="color:${color};font-weight:700">${escapeHtml(l.action || "アクセス")}</span>${authBadge}</div>`;
         list.appendChild(div);
       });
-    }
+    },
+    (err) => showWebError("履歴の読み込み失敗: " + err.message)
   ));
 }
 
@@ -528,7 +523,7 @@ function subscribeBase(uid) {
     renderAdminDevices();
     updateGateVsWorkspace();
     if (getActiveDevice()) renderDashboard();
-  }));
+  }, (err) => showWebError("端末一覧の読み込み失敗: " + err.message)));
 
   unsubs.push(onSnapshot(query(collection(db, "users", uid, "notifications"), orderBy("createdAt", "desc"), limit(60)), (snap) => {
     allNotifs = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -540,7 +535,7 @@ function subscribeBase(uid) {
     }
     if (allNotifs.length > 0) lastNotifId = allNotifs[0].id;
     renderNotifs();
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(doc(db, "users", uid, "settings", "security"), (snap) => {
     if (snap.exists()) {
@@ -557,14 +552,14 @@ function subscribeBase(uid) {
     $("announceBanner").classList.toggle("hidden", !bannerTxt);
     $("announceText").textContent = bannerTxt;
     if (unlockedDeviceId) getActiveDevice();
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(doc(db, "users", uid, "settings", "alerts"), (snap) => {
     if (snap.exists()) {
       $("batLowInput").value = snap.data().batLow ?? 20;
       $("batHighInput").value = snap.data().batHigh ?? 80;
     }
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(query(collection(db, "users", uid, "camera_snaps"), orderBy("createdAt", "desc"), limit(12)), (snap) => {
     const list = $("camSnapList"); list.innerHTML = "";
@@ -575,7 +570,7 @@ function subscribeBase(uid) {
       div.querySelector(".del-cam").onclick = () => deleteDoc(doc(db, "users", uid, "camera_snaps", docSnap.id));
       list.appendChild(div);
     });
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(query(collection(db, "users", uid, "clipboard"), orderBy("createdAt", "desc"), limit(30)), (snap) => {
     const list = $("clipList"); list.innerHTML = "";
@@ -588,7 +583,7 @@ function subscribeBase(uid) {
       div.querySelector(".del-c").onclick = () => deleteDoc(doc(db, "users", uid, "clipboard", docSnap.id));
       list.appendChild(div);
     });
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(query(collection(db, "users", uid, "timeline"), orderBy("createdAt", "desc"), limit(50)), (snap) => {
     const list = $("tlList"); list.innerHTML = "";
@@ -607,13 +602,14 @@ function subscribeBase(uid) {
       div.querySelector(".del-t").onclick = () => deleteDoc(doc(db, "users", uid, "timeline", docSnap.id));
       list.appendChild(div);
     });
-  }));
+  }, () => {}));
 
   unsubs.push(onSnapshot(doc(db, "system", "config"), (s) => {
     if (!s.exists()) return;
     systemConfigCache = { ...systemConfigCache, ...s.data() };
-    $("announceBanner").classList.toggle("hidden", !systemConfigCache.notice);
-    $("announceText").textContent = systemConfigCache.notice || "";
+    const bannerTxt = sharedNotice || systemConfigCache.notice || "";
+    $("announceBanner").classList.toggle("hidden", !bannerTxt);
+    $("announceText").textContent = bannerTxt;
   }, () => {}));
 }
 
@@ -665,6 +661,7 @@ async function sendCommand(type, payload = {}, silent = false) {
   if (!silent) showToast("送信しました！");
 }
 
+// ===== WebRTC 共通エンジン（モード上書きバグ修正済み） =====
 function unlockIosAudioInGesture() {
   try {
     if (!webAudioCtx) {
@@ -731,7 +728,8 @@ function refreshWebCallUi() {
   $("webRemoteControlArea").classList.toggle("hidden", isCall || webViewOnly || !webHostAllowsRemote);
 
   const myCam = $("myCamVideo");
-  if (effCamOn && webCamTrack && webCamTrack.readyState === "live") {
+  const showMyCam = webCamTrack && webCamTrack.readyState === "live" && (webCamOn || activeSessionMode === "video_call");
+  if (showMyCam) {
     if (!myCam.srcObject) myCam.srcObject = new MediaStream([webCamTrack]);
     myCam.classList.remove("hidden");
     myCam.play().catch(() => {});
@@ -751,14 +749,14 @@ function sendRtcControl(dcObj, fsType, fsPayload) {
   if (fsType) sendCommand(fsType, fsPayload, true);
 }
 
-function stopRtcSession(sendBye = false) {
+function stopRtcSession(sendBye = false, resetMode = true) {
   if (sendBye && activeSessionId) {
     try { if (rtcCtrlDc && rtcCtrlDc.readyState === "open") rtcCtrlDc.send(JSON.stringify({ type: "bye" })); } catch {}
     sendCommand("webrtc_leave", { sessionId: activeSessionId }, true);
     activeSessionId = "";
   }
   if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
-  rtcUnsubs.forEach((f) => f && f()); rtcUnsubs = [];
+  rtcUnsubs.forEach((f) => { try { f && f(); } catch {} }); rtcUnsubs = [];
   if (rtcCtrlDc) { try { rtcCtrlDc.close(); } catch {} rtcCtrlDc = null; }
   if (rtcBgmDc) { try { rtcBgmDc.close(); } catch {} rtcBgmDc = null; }
   if (rtcPc) { try { rtcPc.close(); } catch {} rtcPc = null; }
@@ -775,13 +773,17 @@ function stopRtcSession(sendBye = false) {
   $("liveCamFlipBtn").classList.add("hidden");
   $("liveCamSnapBtn").classList.add("hidden");
   $("liveCamStopBtn").classList.add("hidden");
-  activeSessionMode = "screen";
-  refreshWebCallUi();
+
+  if (resetMode) {
+    activeSessionMode = "screen";
+    refreshWebCallUi();
+  }
 }
 
 async function startRtcSession(mode, opts = {}) {
+  // ★先に旧セッションだけを止め、その後で新しいモードを設定する（上書きバグ解消）
+  stopRtcSession(true, false);
   activeSessionMode = mode;
-  stopRtcSession(true);
 
   const d = getActiveDevice();
   if (!d || !currentUser) return showToast("機種を選択してください");
@@ -820,7 +822,7 @@ async function startRtcSession(mode, opts = {}) {
   if (!isCall) pc.addTransceiver("video", { direction: "recvonly" });
 
   if (wantCam) {
-    if (webCamOn && webCamTrack && webCamTrack.readyState === "live") {
+    if (effCamOn && webCamTrack && webCamTrack.readyState === "live") {
       webCamSender = pc.addTrack(webCamTrack, new MediaStream([webCamTrack]));
     } else {
       webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
@@ -844,7 +846,7 @@ async function startRtcSession(mode, opts = {}) {
       const msg = JSON.parse(ev.data);
       if (msg.type === "host_kick") {
         showToast("⛔ " + (msg.reason || "相手側で接続が終了されました"));
-        stopRtcSession(false); stopWebLocalTracks(); activeSessionId = "";
+        stopRtcSession(false, true); stopWebLocalTracks(); activeSessionId = "";
       } else if (msg.type === "host_remote_allowed") {
         webHostAllowsRemote = !!msg.enabled; refreshWebCallUi();
       } else if (msg.type === "host_cam") {
@@ -857,7 +859,7 @@ async function startRtcSession(mode, opts = {}) {
         if (msg.reason === "host_mic") webHostNeedsVoice = true;
         if (msg.reason === "host_cam") webHostNeedsCam = true;
         if (msg.reason === "host_voice_off") webHostNeedsVoice = false;
-        startRtcSession(activeSessionMode);
+        startRtcSession(activeSessionMode, opts);
       }
     } catch {}
   };
@@ -905,7 +907,7 @@ async function startRtcSession(mode, opts = {}) {
     if (ev.candidate) {
       addDoc(collection(sessionRef, "viewerCandidates"), {
         sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex, candidate: ev.candidate.candidate
-      });
+      }).catch(() => {});
     }
   };
 
@@ -936,7 +938,7 @@ async function startRtcSession(mode, opts = {}) {
             mbps = ((best.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
           }
           prevBytes = best.bytesReceived || 0; prevStatsTs = now;
-          const hudText = `${isCamLive ? "📷" : mode === "video_call" ? "📹" : ((webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮")} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
+          const hudText = `${isCamLive ? "📷" : mode === "video_call" ? "📹" : ((effViewOnly || !webHostAllowsRemote) ? "👀" : "🎮")} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
           if (isCamLive) $("liveCamHud").textContent = hudText;
           else $("rtcHud").textContent = hudText;
         }
@@ -972,7 +974,7 @@ async function startRtcSession(mode, opts = {}) {
     }
     if (data.status === "ended_by_host") {
       showToast("⛔ 相手側で接続が終了されました");
-      stopRtcSession(false); stopWebLocalTracks(); activeSessionId = "";
+      stopRtcSession(false, true); stopWebLocalTracks(); activeSessionId = "";
       return;
     }
     if (data.status === "screen_share_off") {
@@ -988,7 +990,7 @@ async function startRtcSession(mode, opts = {}) {
       applied = true;
       await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
     }
-  }));
+  }, (err) => showWebError("WebRTC監視エラー: " + err.message)));
 
   rtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
     snap.docChanges().forEach((chg) => {
@@ -997,11 +999,13 @@ async function startRtcSession(mode, opts = {}) {
         pc.addIceCandidate(new RTCIceCandidate({ sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex, candidate: c.candidate })).catch(() => {});
       }
     });
-  }));
+  }, () => {}));
 }
 
+// ===== ライブカメラ操作 =====
 $("liveCamStartBtn").onclick = () => {
   liveCamFacing = $("camFacingSelect").value;
+  saveWebDevicePrefs();
   startRtcSession("camera_live");
 };
 $("liveCamFlipBtn").onclick = () => {
@@ -1028,8 +1032,9 @@ $("liveCamSnapBtn").onclick = async () => {
   });
   showToast("📸 ライブ映像をシャッター保存しました！");
 };
-$("liveCamStopBtn").onclick = () => stopRtcSession(true);
+$("liveCamStopBtn").onclick = () => stopRtcSession(true, true);
 
+// ===== 画面共有・通話・設定変更（変更即保存＆勝手な上書きなし） =====
 document.querySelectorAll(".web-pre").forEach((btn) => {
   btn.onclick = () => {
     $("rtcPriority").value = btn.dataset.p;
@@ -1068,7 +1073,7 @@ $("webRtcStartBtn").onclick = async () => {
   startRtcSession("screen");
 };
 $("webRtcStopBtn").onclick = () => {
-  stopRtcSession(true); stopWebLocalTracks(); refreshWebCallUi();
+  stopRtcSession(true, true); stopWebLocalTracks(); refreshWebCallUi();
 };
 $("webFullscreenBtn").onclick = () => {
   const st = $("remoteStage");
@@ -1082,6 +1087,7 @@ $("rtcFps").onchange = () => saveWebDevicePrefs();
 $("camFacingSelect").onchange = (e) => { liveCamFacing = e.target.value; saveWebDevicePrefs(); };
 $("camFlashCheck").onchange = () => saveWebDevicePrefs();
 $("recSecSelect").onchange = () => saveWebDevicePrefs();
+
 $("webBgmToggle").onclick = () => {
   unlockIosAudioInGesture();
   webBgmOn = !webBgmOn;
@@ -1130,6 +1136,7 @@ $("webCamFlipBtn").onclick = async () => {
   } catch (e) { showToast("カメラ切替失敗: " + e.message); }
 };
 
+// ===== 遠隔ナビ・音量・文字入力 =====
 document.querySelectorAll(".nav-btn").forEach((b) => {
   b.onclick = () => { sendRtcControl({ type: "nav", action: b.dataset.key }, "remote_nav", { action: b.dataset.key }); showToast(`操作送信: ${b.textContent}`); };
 });
@@ -1178,6 +1185,7 @@ rv.addEventListener("pointerup", (e) => {
   vd = null;
 });
 
+// ===== ダッシュボード＆その他機能 =====
 const lockVol = () => { volLockUntil = Date.now() + 2500; };
 $("volMediaRange").oninput = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; };
 $("volMediaRange").onchange = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
@@ -1278,5 +1286,5 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 
-window.addEventListener("beforeunload", () => stopRtcSession(true));
+window.addEventListener("beforeunload", () => stopRtcSession(true, false));
 refreshWebCallUi();

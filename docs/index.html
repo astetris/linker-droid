@@ -30,6 +30,10 @@
     body { margin: 0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
     .hidden { display: none !important; }
     a { color: var(--accent); text-decoration: none; }
+    .err-banner {
+      background: #7f1d1d; color: #fff; padding: 10px 14px; font-size: 0.82rem;
+      display: flex; justify-content: space-between; align-items: center; gap: 10px;
+    }
     .auth-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 20px; }
     .auth-card { width: 100%; max-width: 420px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 20px; padding: 28px; box-shadow: var(--shadow); }
     .brand-row { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
@@ -121,6 +125,10 @@
 </head>
 <body>
 <div id="toast"></div>
+<div id="webErrorBanner" class="err-banner hidden">
+  <span id="webErrorText"></span>
+  <button id="webErrorClose" class="sm">✕</button>
+</div>
 
 <!-- ログイン画面 -->
 <div id="authView" class="auth-wrap">
@@ -160,7 +168,7 @@
   </div>
 </div>
 
-<!-- 管理者認証＆パネルモーダル（パスワードで開閉・履歴消去はここだけ） -->
+<!-- 管理者認証＆パネルモーダル -->
 <div id="adminModal" class="modal-bg hidden">
   <div class="modal-box">
     <div class="row" style="justify-content:space-between;margin-bottom:10px">
@@ -168,7 +176,7 @@
       <button id="adminCloseBtn" class="sm">✕ 閉じる</button>
     </div>
     <div id="adminAuthBox">
-      <p class="muted">管理者パスワードを入力してください。（初期値: admin1246）</p>
+      <p class="muted">全端末共通の管理者パスワードを入力してください。</p>
       <input id="adminPassInput" type="password" placeholder="管理者パスワード" />
       <p id="adminAuthErr" class="muted mt" style="color:var(--danger)"></p>
       <button id="adminUnlockBtn" class="primary mt" style="width:100%">🔓 管理者パネルを開く</button>
@@ -177,7 +185,7 @@
       <label>📢 全端末向けお知らせバナー</label>
       <input id="adminNoticeInput" type="text" placeholder="お知らせ（空欄で非表示）" />
       <label>📦 推奨バージョン</label>
-      <input id="adminVersionInput" type="text" placeholder="1.6.1" />
+      <input id="adminVersionInput" type="text" placeholder="1.6.5" />
       <label>🔐 全端末共通アクセスパスワード変更（空欄で変更なし）</label>
       <input id="adminNewAccessPassInput" type="password" placeholder="新しい共通アクセスパスワード" />
       <label>🛡️ 管理者パスワード変更（空欄で変更なし）</label>
@@ -441,7 +449,7 @@
             <h3 style="margin:0">📜 この端末へのアクセス履歴</h3>
             <span class="badge">🔒 消去は管理者パネルのみ</span>
           </div>
-          <p class="muted mt">誰がいつ画面共有・通話・カメラ・操作にアクセスしたか（パスワード失敗含む）がリアルタイムで記録されます。</p>
+          <p class="muted mt">アクセス・パスワード成功／失敗・通話・カメラ等の記録がリアルタイムで残ります。</p>
           <div id="accessLogList" class="list"></div>
         </div>
       </section>
@@ -556,6 +564,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.6.5"></script>
+<script type="module" src="app.js?v=1.6.5&fix=2"></script>
 </body>
 </html>

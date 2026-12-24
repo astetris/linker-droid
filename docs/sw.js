@@ -1,4 +1,4 @@
-const CACHE_NAME = 'linkerdroid-web-v1.6.5';
+const CACHE_NAME = 'linkerdroid-web-v1.6.5-fix2';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {
   e.waitUntil(
@@ -10,9 +10,11 @@ self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   if (new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request, { cache: 'no-cache' }).then((res) => {
-      const c = res.clone();
-      caches.open(CACHE_NAME).then((cache) => cache.put(e.request, c));
+    fetch(e.request, { cache: 'no-store' }).then((res) => {
+      if (res && res.ok) {
+        const c = res.clone();
+        caches.open(CACHE_NAME).then((cache) => cache.put(e.request, c)).catch(() => {});
+      }
       return res;
     }).catch(() => caches.match(e.request))
   );
