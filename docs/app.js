@@ -24,7 +24,7 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.4.1").catch(() => {});
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.4.5").catch(() => {});
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
@@ -189,7 +189,7 @@ function subscribeAll(uid) {
     $("announceBanner").classList.toggle("hidden", !d.notice);
     $("announceText").textContent = d.notice || "";
     $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.4.1";
+    $("adminVersionInput").value = d.latestVersion || "1.4.5";
   }, () => {}));
 }
 
@@ -525,7 +525,7 @@ $("resetDataBtn").onclick = async () => {
   $("resetConfirmInput").value = ""; showToast("リセットしました");
 };
 $("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.4.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
+  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.4.5", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
   catch (e) { showToast("権限エラー: " + e.message); }
 };
 
@@ -657,7 +657,7 @@ async function startWebRtcViewerV14() {
         refreshWebCallUi();
       } else if (msg.type === "host_cam") {
         $("hostCamVideo")?.classList.toggle("hidden", !msg.enabled);
-      } else if (msg.type === "host_mic_off") {
+      } else if (msg.type === "vol_state") { showToast(`🔊 相手音量: ${msg.cur} / ${msg.max}`); } else if (msg.type === "host_mic_off") {
         webHostNeedsVoice = false;
         if (!webMicOn && webOwnVoiceActive) startWebRtcViewerV14();
       } else if (msg.type === "renegotiate") {
@@ -801,3 +801,14 @@ sendWebRtcControl = (dcObj, fsType, fsPayload) => {
   _origSendCtrl(dcObj, fsType, fsPayload);
 };
 refreshWebCallUi();
+
+// ===== v1.4.5 音量ボタン＆全画面対応 =====
+if ($("webVolDown")) $("webVolDown").onclick = () => sendWebRtcControl({ type: "vol", dir: "down" }, "adjust_volume", { dir: "down" });
+if ($("webVolUp")) $("webVolUp").onclick = () => sendWebRtcControl({ type: "vol", dir: "up" }, "adjust_volume", { dir: "up" });
+if ($("webFullscreenBtn")) $("webFullscreenBtn").onclick = () => {
+  const stage = $("webScreenStage") || $("remoteVideo");
+  if (!stage) return;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  else if (stage.requestFullscreen) stage.requestFullscreen().catch(() => {});
+  else if (stage.webkitRequestFullscreen) stage.webkitRequestFullscreen();
+};

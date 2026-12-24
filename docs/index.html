@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.4.1 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.4.5 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -112,7 +112,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.4.1</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.4.5</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -135,7 +135,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.4.1</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.4.5</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -172,7 +172,7 @@
     <section id="tab-dashboard" class="tab-panel">
       <div id="noDeviceNotice" class="card hidden">
         <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.4.1」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+        <p class="muted">Android版「リンカードロイド v1.4.5」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
           <button class="primary mt">📦 最新APKをダウンロード</button>
         </a>
@@ -265,13 +265,14 @@
             <button id="webMicToggle" class="sm">🎤 マイク:OFF</button>
             <button id="webCamToggle" class="sm">📷 カメラ:OFF</button>
             <button id="webRtcStartBtn" class="primary">🚀 この設定で接続</button>
+            <button id="webFullscreenBtn" class="sm">⛶ 全画面</button>
             <button id="webRtcStopBtn" class="danger">⏹ 切断</button>
           </div>
         </div>
 
         <p id="rtcHint" class="muted mt">※操作されるスマホで「🖥️ 画面共有ON」と「👆 遠隔操作（ユーザー補助）」を許可して接続を押してください。画面をクリック＝タップ、ドラッグ＝スワイプできます。</p>
 
-        <div class="screen-stage mt">
+        <div id="webScreenStage" class="screen-stage mt">
           <video id="remoteVideo" class="hidden" autoplay playsinline muted></video>
           <video id="hostCamVideo" class="hidden" autoplay playsinline muted style="position:absolute;top:12px;right:12px;width:128px;max-height:180px;border-radius:12px;border:2px solid var(--accent);background:#000;object-fit:cover;z-index:5"></video>
           <audio id="remoteVoiceAudio" autoplay></audio>
@@ -284,7 +285,9 @@
           <button class="nav-btn primary" data-key="home">⬤ ホーム</button>
           <button class="nav-btn" data-key="recents">▢ 履歴</button>
           <button class="nav-btn" data-key="notifications">🔔 通知欄</button>
-          <button id="webNavWake">💡 点灯</button>
+          <button id="webVolDown">🔉 音量-</button>
+            <button id="webVolUp">🔊 音量+</button>
+            <button id="webNavWake">💡 点灯</button>
           <button class="nav-btn" data-key="lock">🔒 ロック</button>
         </div>
 
@@ -458,6 +461,6 @@
     </section>
   </div>
 </div>
-<script type="module" src="app.js?v=1.4.1"></script>
+<script type="module" src="app.js?v=1.4.5"></script>
 </body>
 </html>
