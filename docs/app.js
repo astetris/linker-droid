@@ -1,10 +1,10 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword,
-  createUserWithEmailAndPassword, signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signOut
+  getAuth, onAuthStateChanged, signInWithEmailAndPassword, createUserWithEmailAndPassword,
+  signInWithPopup, signInWithRedirect, getRedirectResult, GoogleAuthProvider, signOut
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
-  getFirestore, collection, doc, setDoc, addDoc, deleteDoc, getDocs,
+  getFirestore, collection, doc, setDoc, addDoc, deleteDoc, getDocs, getDoc,
   onSnapshot, query, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
@@ -16,30 +16,48 @@ const firebaseConfig = {
   messagingSenderId: "447858658087"
 };
 
-const ADMIN_EMAIL = "asterism1246@gmail.com";
 const REPO_API = "https://api.github.com/repos/astetris/linker-droid/releases/latest";
+const DEFAULT_ADMIN_PASS = "admin1246";
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
-getRedirectResult(auth).catch((e) => {
-  const errEl = document.getElementById("authError");
-  if (errEl && e?.message) errEl.textContent = "Googleログイン失敗: " + e.message;
-});
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("./sw.js?v=1.5.1").catch(() => {});
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("./sw.js?v=1.6.0").catch(() => {});
+}
 
 const $ = (id) => document.getElementById(id);
 let toastTimer;
 function showToast(msg) {
-  const el = $("toast"); el.textContent = msg; el.classList.add("show");
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
+  const el = $("toast");
+  if (!el) return;
+  el.textContent = msg;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2600);
 }
 function escapeHtml(s) {
-  return String(s ?? "").replace(/[&<>"']/g, (m) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[m]));
+  return String(s ?? "").replace(/[&<>"']/g, (m) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m]));
+}
+function detectViewerLabel() {
+  const ua = navigator.userAgent || "";
+  if (/iPhone/i.test(ua)) return "iPhone (Safari)";
+  if (/iPad/i.test(ua)) return "iPad (Safari)";
+  if (/Android/i.test(ua)) return "Android Web";
+  return "PC Web";
 }
 
+async function sha256Hex(str) {
+  const buf = new TextEncoder().encode(str);
+  const hashBuf = await crypto.subtle.digest("SHA-256", buf);
+  return Array.from(new Uint8Array(hashBuf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+const hashAccessPass = (plain) => plain ? sha256Hex("ld_access_v1:" + plain) : Promise.resolve("");
+const hashAdminPass = (plain) => plain ? sha256Hex("ld_admin_v1:" + plain) : Promise.resolve("");
+
+// テーマ
 const themeSelect = $("themeSelect");
 const savedTheme = localStorage.getItem("ld_theme") || "dark";
 document.documentElement.setAttribute("data-theme", savedTheme);
@@ -49,103 +67,308 @@ themeSelect.onchange = () => {
   localStorage.setItem("ld_theme", themeSelect.value);
 };
 
-let currentUser = null, devices = [];
-let selectedDeviceId = localStorage.getItem("ld_selected_device") || null;
-let unsubs = [], deviceUnsubs = [], allNotifs = [], allApps = [];
+// グローバル状態
+let currentUser = null;
+let devices = [];
+let unlockedDeviceId = null;
+let unlockedPassHash = "";
+let pendingGateDevice = null;
+
+let unsubs = [];
+let deviceUnsubs = [];
+let allNotifs = [];
+let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
-let camLiveTimer = null, lastNotifId = null;
+let lastNotifId = null;
+let systemConfigCache = { notice: "", latestVersion: "1.6.0", adminPassHash: "" };
+let adminUnlocked = false;
+let volLockUntil = 0;
 
-// WebRTC 状態
-let webRtcPc = null, webRtcDc = null, webRtcUnsubs = [], statsTimer = null;
+// WebRTC（画面・通話・ライブカメラ共通セッション）
+let rtcPc = null, rtcCtrlDc = null, rtcBgmDc = null;
+let rtcUnsubs = [], statsTimer = null;
 let prevBytes = 0, prevStatsTs = 0;
-
-function clearAllUnsubs() {
-  unsubs.forEach((f) => f && f()); unsubs = [];
-  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
-  stopCamLive(); stopWebRtcViewer();
-}
-
-document.querySelectorAll(".tab-btn").forEach((btn) => {
-  btn.onclick = () => {
-    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
-    btn.classList.add("active");
-    $("tab-" + btn.dataset.tab).classList.remove("hidden");
-    if (btn.dataset.tab !== "camera") stopCamLive();
-    if (btn.dataset.tab !== "remote") stopWebRtcViewer();
-  };
-});
-
-// Auth
-$("googleLoginBtn").onclick = async () => {
-  $("authError").textContent = "";
-  try {
-    await signInWithPopup(auth, googleProvider);
-  } catch (e) {
-    const code = e?.code || "";
-    if (
-      code === "auth/popup-blocked" ||
-      code === "auth/popup-closed-by-user" ||
-      code === "auth/cancelled-popup-request" ||
-      code === "auth/operation-not-supported-in-this-environment"
-    ) {
-      $("authError").textContent = "別画面でGoogleログインを開きます...";
-      try {
-        await signInWithRedirect(auth, googleProvider);
-        return;
-      } catch (reErr) {
-        $("authError").textContent = "Googleログイン失敗: " + (reErr.message || reErr);
-        return;
-      }
-    }
-    $("authError").textContent = "Googleログイン失敗: " + (e.message || e);
-  }
-};
-$("loginBtn").onclick = async () => {
-  $("authError").textContent = "";
-  try { await signInWithEmailAndPassword(auth, $("emailInput").value.trim(), $("passInput").value); } catch (e) { $("authError").textContent = "ログイン失敗: " + e.message; }
-};
-$("signupBtn").onclick = async () => {
-  $("authError").textContent = "";
-  try { await createUserWithEmailAndPassword(auth, $("emailInput").value.trim(), $("passInput").value); } catch (e) { $("authError").textContent = "登録失敗: " + e.message; }
-};
-const doLogout = async () => { clearAllUnsubs(); await signOut(auth); showToast("ログアウトしました"); };
-$("logoutTopBtn").onclick = doLogout;
-$("switchAccountBtn").onclick = doLogout;
-
-onAuthStateChanged(auth, (user) => {
-  clearAllUnsubs(); currentUser = user;
-  if (!user) { $("authView").classList.remove("hidden"); $("appView").classList.add("hidden"); return; }
-  $("authView").classList.add("hidden"); $("appView").classList.remove("hidden");
-  $("userEmailLabel").textContent = user.email || user.uid;
-  $("settingsEmail").textContent = user.email || "(なし)";
-  $("settingsUid").textContent = user.uid;
-  $("adminTabBtn").classList.toggle("hidden", user.email !== ADMIN_EMAIL);
-  subscribeAll(user.uid); checkLatestRelease();
-});
+let activeSessionId = "", activeSessionMode = "screen";
+let webBgmOn = true, webMicOn = false, webCamOn = false;
+let webCamFacing = "user", liveCamFacing = "back";
+let webViewOnly = false, webHostAllowsRemote = true;
+let webHostNeedsVoice = false, webHostNeedsCam = false;
+let webAudioCtx = null, webNextPlayTime = 0;
+let webMicTrack = null, webCamTrack = null, webCamSender = null, webMicSender = null;
 
 function isOnline(d) {
   if (!d || !d.online) return false;
   const ts = d.lastSeen?.toMillis ? d.lastSeen.toMillis() : 0;
   return (Date.now() - ts) < 95000;
 }
-function getSelectedDevice() { return devices.find((d) => d.id === selectedDeviceId) || devices[0] || null; }
-
-function subscribeDeviceExtras(uid, deviceId) {
-  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
-  if (!deviceId) { allApps = []; renderApps(); return; }
-  deviceUnsubs.push(onSnapshot(doc(db, "users", uid, "devices", deviceId, "meta", "apps"), (snap) => {
-    allApps = snap.exists() ? (snap.data().items || []) : []; renderApps();
-  }));
+function getActiveDevice() {
+  if (!unlockedDeviceId) return null;
+  const d = devices.find((x) => x.id === unlockedDeviceId) || null;
+  if (!d) return null;
+  if (d.accessPassEnabled && d.accessPassHash && unlockedPassHash !== d.accessPassHash) {
+    lockWorkspace("相手端末のパスワードが変更されました。再認証してください。");
+    return null;
+  }
+  return d;
 }
 
-function subscribeAll(uid) {
+// ===== 認証（Googleポップアップ＋自動リダイレクトフォールバック） =====
+getRedirectResult(auth).catch((e) => {
+  if (e?.message) $("authError").textContent = "Googleログイン失敗: " + e.message;
+});
+$("googleLoginBtn").onclick = async () => {
+  $("authError").textContent = "";
+  try {
+    await signInWithPopup(auth, googleProvider);
+  } catch (e) {
+    const c = e?.code || "";
+    if (["auth/popup-blocked", "auth/popup-closed-by-user", "auth/cancelled-popup-request", "auth/operation-not-supported-in-this-environment"].includes(c)) {
+      $("authError").textContent = "別画面でGoogleログインを開きます...";
+      try { await signInWithRedirect(auth, googleProvider); return; }
+      catch (re) { $("authError").textContent = "Googleログイン失敗: " + (re.message || re); return; }
+    }
+    $("authError").textContent = "Googleログイン失敗: " + (e.message || e);
+  }
+};
+$("loginBtn").onclick = async () => {
+  $("authError").textContent = "";
+  try { await signInWithEmailAndPassword(auth, $("emailInput").value.trim(), $("passInput").value); }
+  catch (e) { $("authError").textContent = "ログイン失敗: " + e.message; }
+};
+$("signupBtn").onclick = async () => {
+  $("authError").textContent = "";
+  try { await createUserWithEmailAndPassword(auth, $("emailInput").value.trim(), $("passInput").value); }
+  catch (e) { $("authError").textContent = "登録失敗: " + e.message; }
+};
+
+function clearAllUnsubs() {
+  unsubs.forEach((f) => f && f()); unsubs = [];
+  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
+  stopRtcSession(true);
+}
+const doLogout = async () => {
+  clearAllUnsubs();
+  unlockedDeviceId = null; unlockedPassHash = ""; adminUnlocked = false;
+  await signOut(auth);
+  showToast("ログアウトしました");
+};
+$("logoutTopBtn").onclick = doLogout;
+$("switchAccountBtn").onclick = doLogout;
+
+onAuthStateChanged(auth, (user) => {
+  clearAllUnsubs();
+  currentUser = user;
+  unlockedDeviceId = null; unlockedPassHash = "";
+  if (!user) {
+    $("authView").classList.remove("hidden");
+    $("appView").classList.add("hidden");
+    return;
+  }
+  $("authView").classList.add("hidden");
+  $("appView").classList.remove("hidden");
+  $("userEmailLabel").textContent = user.email || user.uid;
+  $("settingsEmail").textContent = user.email || "(なし)";
+  $("settingsUid").textContent = user.uid;
+  updateGateVsWorkspace();
+  subscribeBase(user.uid);
+  checkLatestRelease();
+});
+
+// ===== 機種選択ゲート ＆ パスワード認証 =====
+function updateGateVsWorkspace() {
+  const d = getActiveDevice();
+  $("deviceGateCard").classList.toggle("hidden", !!d);
+  $("workspaceView").classList.toggle("hidden", !d);
+  if (d) {
+    $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.0"}`;
+  }
+}
+
+function lockWorkspace(reason) {
+  stopRtcSession(true);
+  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
+  unlockedDeviceId = null;
+  unlockedPassHash = "";
+  updateGateVsWorkspace();
+  if (reason) showToast(reason);
+}
+$("switchDeviceBtn").onclick = () => lockWorkspace("機種選択画面に戻りました");
+
+function renderDeviceGate() {
+  const box = $("deviceGateList");
+  box.innerHTML = "";
+  $("noDeviceGateMsg").classList.toggle("hidden", devices.length > 0);
+  devices.forEach((d) => {
+    const card = document.createElement("div");
+    card.className = "device-card";
+    const lockBadge = d.accessPassEnabled ? `<span class="badge" style="color:var(--warn)">🔒 パスワード保護</span>` : `<span class="badge">🔓 パスなし</span>`;
+    const shareBadge = d.screenSharing ? `<span class="badge" style="color:var(--success)">🖥️ 共有ON</span>` : "";
+    const viewBadge = d.isBeingViewed ? `<span class="badge" style="color:var(--danger)">🔴 アクセス中</span>` : "";
+    card.innerHTML = `
+      <div style="font-weight:800;font-size:1rem"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(d.name || d.model)}</div>
+      <div class="muted mt">🔋 ${d.battery ?? "--"}% ・ v${escapeHtml(d.appVersion || "1.0")} ・ ${isOnline(d) ? "オンライン" : "オフライン"}</div>
+      <div class="row mt">${lockBadge}${shareBadge}${viewBadge}</div>
+    `;
+    card.onclick = () => attemptUnlockDevice(d);
+    box.appendChild(card);
+  });
+}
+
+function attemptUnlockDevice(d) {
+  if (d.accessPassEnabled && d.accessPassHash) {
+    pendingGateDevice = d;
+    $("passModalTitle").textContent = `🔒 パスワード認証 (${d.name || d.model})`;
+    $("passModalInput").value = "";
+    $("passModalErr").textContent = "";
+    $("passModal").classList.remove("hidden");
+    setTimeout(() => $("passModalInput").focus(), 50);
+  } else {
+    openDeviceWorkspace(d, "");
+  }
+}
+
+$("passModalCancel").onclick = () => { $("passModal").classList.add("hidden"); pendingGateDevice = null; };
+$("passModalOk").onclick = async () => {
+  if (!pendingGateDevice) return;
+  const plain = $("passModalInput").value.trim();
+  const h = await hashAccessPass(plain);
+  if (h === pendingGateDevice.accessPassHash) {
+    const target = pendingGateDevice;
+    pendingGateDevice = null;
+    $("passModal").classList.add("hidden");
+    openDeviceWorkspace(target, h);
+    showToast("🔓 認証しました！");
+  } else {
+    $("passModalErr").textContent = "❌ パスワードが違います";
+  }
+};
+$("passModalInput").onkeydown = (e) => { if (e.key === "Enter") $("passModalOk").click(); };
+
+function openDeviceWorkspace(d, passHash) {
+  unlockedDeviceId = d.id;
+  unlockedPassHash = passHash;
+  subscribeSelectedDevice(currentUser.uid, d.id);
+  updateGateVsWorkspace();
+  renderDashboard();
+}
+
+// ===== 管理者パネル（パスワード認証で誰でも開閉） =====
+$("openAdminBtn").onclick = async () => {
+  $("adminAuthErr").textContent = "";
+  $("adminPassInput").value = "";
+  $("adminModal").classList.remove("hidden");
+  $("adminAuthBox").classList.toggle("hidden", adminUnlocked);
+  $("adminBodyBox").classList.toggle("hidden", !adminUnlocked);
+  if (adminUnlocked) fillAdminFields();
+};
+$("adminCloseBtn").onclick = () => $("adminModal").classList.add("hidden");
+
+$("adminUnlockBtn").onclick = async () => {
+  $("adminAuthErr").textContent = "";
+  try {
+    const snap = await getDoc(doc(db, "system", "config"));
+    if (snap.exists()) systemConfigCache = { ...systemConfigCache, ...snap.data() };
+  } catch {}
+  const expected = systemConfigCache.adminPassHash || await hashAdminPass(DEFAULT_ADMIN_PASS);
+  const entered = await hashAdminPass($("adminPassInput").value.trim());
+  if (entered === expected) {
+    adminUnlocked = true;
+    $("adminAuthBox").classList.add("hidden");
+    $("adminBodyBox").classList.remove("hidden");
+    fillAdminFields();
+    showToast("🛡️ 管理者パネルを開きました");
+  } else {
+    $("adminAuthErr").textContent = "❌ 管理者パスワードが違います";
+  }
+};
+$("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBtn").click(); };
+
+function fillAdminFields() {
+  $("adminNoticeInput").value = systemConfigCache.notice || "";
+  $("adminVersionInput").value = systemConfigCache.latestVersion || "1.6.0";
+  $("adminNewPassInput").value = "";
+  renderAdminDevices();
+}
+function renderAdminDevices() {
+  const box = $("adminDeviceList");
+  if (!box) return;
+  box.innerHTML = "";
+  devices.forEach((d) => {
+    const div = document.createElement("div");
+    div.className = "item";
+    div.innerHTML = `<strong>${escapeHtml(d.name || d.id)}</strong><div class="muted">${isOnline(d) ? "🟢オンライン" : "⚪オフライン"} / 🔋${d.battery ?? "--"}% / ${d.accessPassEnabled ? "🔒パスON" : "🔓パスOFF"} / v${escapeHtml(d.appVersion || "1.0")}</div>`;
+    box.appendChild(div);
+  });
+}
+$("adminSaveBtn").onclick = async () => {
+  try {
+    const payload = {
+      notice: $("adminNoticeInput").value.trim(),
+      latestVersion: $("adminVersionInput").value.trim() || "1.6.0",
+      updatedAt: serverTimestamp()
+    };
+    const np = $("adminNewPassInput").value.trim();
+    if (np) payload.adminPassHash = await hashAdminPass(np);
+    await setDoc(doc(db, "system", "config"), payload, { merge: true });
+    $("adminNewPassInput").value = "";
+    showToast("💾 管理者設定を保存しました");
+  } catch (e) {
+    showToast("保存エラー: " + e.message);
+  }
+};
+
+// ===== タブ切り替え =====
+document.querySelectorAll(".tab-btn").forEach((btn) => {
+  btn.onclick = () => {
+    document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+    document.querySelectorAll(".tab-panel").forEach((p) => p.classList.add("hidden"));
+    btn.classList.add("active");
+    $("tab-" + btn.dataset.tab).classList.remove("hidden");
+    if (btn.dataset.tab !== "remote" && activeSessionMode !== "camera_live") stopRtcSession(true);
+    if (btn.dataset.tab !== "camera" && activeSessionMode === "camera_live") stopRtcSession(true);
+  };
+});
+
+// ===== Firestore リアルタイム購読 =====
+function subscribeSelectedDevice(uid, deviceId) {
+  deviceUnsubs.forEach((f) => f && f()); deviceUnsubs = [];
+  if (!deviceId) { allApps = []; renderApps(); return; }
+
+  deviceUnsubs.push(onSnapshot(doc(db, "users", uid, "devices", deviceId, "meta", "apps"), (snap) => {
+    allApps = snap.exists() ? (snap.data().items || []) : [];
+    renderApps();
+  }));
+
+  deviceUnsubs.push(onSnapshot(
+    query(collection(db, "users", uid, "devices", deviceId, "access_logs"), orderBy("createdAt", "desc"), limit(30)),
+    (snap) => {
+      const list = $("accessLogList");
+      list.innerHTML = "";
+      if (snap.empty) {
+        list.innerHTML = `<div class="muted">アクセス履歴はまだありません。</div>`;
+        return;
+      }
+      snap.forEach((docSnap) => {
+        const l = docSnap.data();
+        const div = document.createElement("div");
+        div.className = "item";
+        const time = l.createdAt?.toDate ? l.createdAt.toDate().toLocaleString("ja-JP") : "たった今";
+        const color = l.status === "denied" ? "var(--danger)" : l.status === "start" ? "var(--accent)" : "var(--muted)";
+        div.innerHTML = `<div class="item-meta"><strong>${escapeHtml(l.viewerName || "別端末")}</strong><span>${time}</span></div><div style="color:${color};font-weight:700">${escapeHtml(l.action || "アクセス")}</div>`;
+        list.appendChild(div);
+      });
+    }
+  ));
+}
+
+function subscribeBase(uid) {
   unsubs.push(onSnapshot(collection(db, "users", uid, "devices"), (snap) => {
-    const prevId = selectedDeviceId;
     devices = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-    if (!devices.some((d) => d.id === selectedDeviceId)) selectedDeviceId = devices[0]?.id || null;
-    if (selectedDeviceId !== prevId || deviceUnsubs.length === 0) subscribeDeviceExtras(uid, selectedDeviceId);
-    renderDevices(); renderDashboard(); renderAdminDevices();
+    renderDeviceGate();
+    renderAdminDevices();
+    updateGateVsWorkspace();
+    if (getActiveDevice()) renderDashboard();
   }));
 
   unsubs.push(onSnapshot(query(collection(db, "users", uid, "notifications"), orderBy("createdAt", "desc"), limit(60)), (snap) => {
@@ -161,10 +384,13 @@ function subscribeAll(uid) {
   }));
 
   unsubs.push(onSnapshot(doc(db, "users", uid, "settings", "alerts"), (snap) => {
-    if (snap.exists()) { $("batLowInput").value = snap.data().batLow ?? 20; $("batHighInput").value = snap.data().batHigh ?? 80; }
+    if (snap.exists()) {
+      $("batLowInput").value = snap.data().batLow ?? 20;
+      $("batHighInput").value = snap.data().batHigh ?? 80;
+    }
   }));
 
-  unsubs.push(onSnapshot(query(collection(db, "users", uid, "camera_snaps"), orderBy("createdAt", "desc"), limit(10)), (snap) => {
+  unsubs.push(onSnapshot(query(collection(db, "users", uid, "camera_snaps"), orderBy("createdAt", "desc"), limit(12)), (snap) => {
     const list = $("camSnapList"); list.innerHTML = "";
     snap.forEach((docSnap) => {
       const c = docSnap.data(), div = document.createElement("div"); div.className = "item";
@@ -209,64 +435,42 @@ function subscribeAll(uid) {
 
   unsubs.push(onSnapshot(doc(db, "system", "config"), (s) => {
     if (!s.exists()) return;
-    const d = s.data();
-    $("announceBanner").classList.toggle("hidden", !d.notice);
-    $("announceText").textContent = d.notice || "";
-    $("adminNoticeInput").value = d.notice || "";
-    $("adminVersionInput").value = d.latestVersion || "1.5.1";
+    systemConfigCache = { ...systemConfigCache, ...s.data() };
+    $("announceBanner").classList.toggle("hidden", !systemConfigCache.notice);
+    $("announceText").textContent = systemConfigCache.notice || "";
   }, () => {}));
 }
 
-function renderDevices() {
-  const strip = $("deviceStrip"); strip.innerHTML = "";
-  devices.forEach((d) => {
-    const chip = document.createElement("div");
-    chip.className = "device-chip" + (d.id === selectedDeviceId ? " active" : "");
-    chip.innerHTML = `<div style="font-weight:700"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(d.name || d.model)}</div><div class="muted" style="margin-top:4px">🔋 ${d.battery ?? "--"}% ・ ${d.screenSharing ? "🖥️共有中" : "待機"} ・ v${escapeHtml(d.appVersion || "1.0")}</div>`;
-    chip.onclick = () => {
-      selectedDeviceId = d.id; localStorage.setItem("ld_selected_device", d.id);
-      if (currentUser) subscribeDeviceExtras(currentUser.uid, d.id);
-      renderDevices(); renderDashboard();
-    };
-    strip.appendChild(chip);
-  });
-}
-
 function renderDashboard() {
-  const d = getSelectedDevice();
-  $("noDeviceNotice").classList.toggle("hidden", !!d);
-  $("dashboardContent").classList.toggle("hidden", !d);
-  if (!d) { $("lanUrlText").textContent = "端末未接続"; return; }
+  const d = getActiveDevice();
+  if (!d) return;
   const bat = d.battery ?? 0;
   $("stBattery").textContent = `${bat}% ${d.isCharging ? "⚡充電中" : ""}`;
   $("barBattery").style.width = `${bat}%`;
   $("stTemp").textContent = `${d.batteryTemp ?? "--"}°C / ${isOnline(d) ? "🟢 オンライン" : "⚪ オフライン"}`;
   const stTotal = d.storageTotalMb || 1, stFree = d.storageFreeMb || 0;
-  $("stStorage").textContent = `空き ${(stFree/1024).toFixed(1)} GB / ${(stTotal/1024).toFixed(1)} GB`;
-  $("barStorage").style.width = `${Math.min(100, Math.round(((stTotal-stFree)/stTotal)*100))}%`;
+  $("stStorage").textContent = `空き ${(stFree / 1024).toFixed(1)} GB / ${(stTotal / 1024).toFixed(1)} GB`;
+  $("barStorage").style.width = `${Math.min(100, Math.round(((stTotal - stFree) / stTotal) * 100))}%`;
   const ramTotal = d.ramTotalMb || 1, ramUsed = d.ramUsedMb || 0;
-  $("stRam").textContent = `${(ramUsed/1024).toFixed(1)} GB / ${(ramTotal/1024).toFixed(1)} GB`;
-  $("barRam").style.width = `${Math.min(100, Math.round((ramUsed/ramTotal)*100))}%`;
+  $("stRam").textContent = `${(ramUsed / 1024).toFixed(1)} GB / ${(ramTotal / 1024).toFixed(1)} GB`;
+  $("barRam").style.width = `${Math.min(100, Math.round((ramUsed / ramTotal) * 100))}%`;
   $("stNet").textContent = `${d.wifiSsid || "Wi-Fi"} (${d.localIp || "--"}:${d.serverPort || 8080})`;
 
-  const remoteOk = d.remoteControlReady ?? d.accessibilityEnabled ?? false;
-  $("stRemoteCaps").textContent = `共有:${d.screenSharing ? "🟢ON" : "⚪OFF"} / 遠隔タッチ:${remoteOk ? "🟢ON" : "⚪OFF"}`;
-  const pg = $("stPermGrid");
-  if (pg) {
-    const ok = (v) => v ? "🟢許可" : "⚪未許可";
-    const viewRow = d.isBeingViewed ? `<div style="color:var(--danger);font-weight:700">🔴 アクセス中: ${escapeHtml(d.activeViewerName || "別端末")} (${escapeHtml(d.activeSessionMode || "")})</div>` : "";
-    pg.innerHTML = `${viewRow}<div><strong>🔐 相手スマホの許可状況</strong></div>`
-      + `<div>👆 遠隔タッチ: ${ok(remoteOk)} / 相手許可SW: ${d.hostAllowRemote === false ? "⚪OFF" : "🟢ON"}</div>`
-      + `<div>🎤 マイク: ${ok(d.permMic)} / 📷 カメラ: ${ok(d.permCamera)} / 🔊 BGM: ${d.hostBgmEnabled === false ? "⚪OFF" : "🟢ON"}</div>`
-      + `<div>🔔 通知連携: ${ok(d.permNotifListener)} / 📁 全ファイル: ${ok(d.permStorage)} / 🔕 音量制御: ${ok(d.permDndPolicy)}</div>`;
-  }
+  const remoteOk = d.remoteControlReady ?? false;
+  const ok = (v) => v ? "🟢許可" : "⚪未許可";
+  const viewRow = d.isBeingViewed ? `<div style="color:var(--danger);font-weight:700">🔴 アクセス中: ${escapeHtml(d.activeViewerName || "別端末")} (${escapeHtml(d.activeSessionMode || "")})</div>` : "";
+  $("stPermGrid").innerHTML = `${viewRow}<div><strong>🔐 相手スマホの許可状況</strong></div>`
+    + `<div>🔒 パス保護: ${d.accessPassEnabled ? "🟢ON" : "⚪OFF"} / 🖥️ 画面共有: ${d.screenSharing ? "🟢ON" : "⚪OFF"}</div>`
+    + `<div>👆 遠隔タッチ: ${ok(remoteOk)} / 相手許可SW: ${d.hostAllowRemote === false ? "⚪OFF" : "🟢ON"}</div>`
+    + `<div>🎤 マイク: ${ok(d.permMic)} / 📷 カメラ: ${ok(d.permCamera)} / 🔊 BGM: ${d.hostBgmEnabled === false ? "⚪OFF" : "🟢ON"}</div>`
+    + `<div>🔔 通知: ${ok(d.permNotifListener)} / 📁 ファイル: ${ok(d.permStorage)} / 🔕 音量制御: ${ok(d.permDndPolicy)}</div>`;
 
-  const volLocked = Date.now() < (window.__volLockUntil || 0);
-  if (d.volMediaMax && $("volMediaRange")) $("volMediaRange").max = d.volMediaMax;
-  if (!volLocked && d.volMedia !== undefined && $("volMediaRange")) { $("volMediaRange").value = d.volMedia; $("volMediaVal").textContent = d.volMedia; }
-  if (d.volRingMax && $("volRingRange")) $("volRingRange").max = d.volRingMax;
-  if (!volLocked && d.volRing !== undefined && $("volRingRange")) { $("volRingRange").value = d.volRing; $("volRingVal").textContent = d.volRing; }
-  if ($("volErrorText")) $("volErrorText").textContent = d.lastVolumeError ? "⚠️ " + d.lastVolumeError : "";
+  const locked = Date.now() < volLockUntil;
+  if (d.volMediaMax) $("volMediaRange").max = d.volMediaMax;
+  if (!locked && d.volMedia !== undefined) { $("volMediaRange").value = d.volMedia; $("volMediaVal").textContent = d.volMedia; }
+  if (d.volRingMax) $("volRingRange").max = d.volRingMax;
+  if (!locked && d.volRing !== undefined) { $("volRingRange").value = d.volRing; $("volRingVal").textContent = d.volRing; }
+  $("volErrorText").textContent = d.lastVolumeError ? "⚠️ " + d.lastVolumeError : "";
 
   const lanUrl = d.localIp ? `http://${d.localIp}:${d.serverPort || 8080}/?token=${encodeURIComponent(d.serverToken || "")}` : "";
   $("lanUrlText").textContent = lanUrl || "ローカルIP未取得";
@@ -274,341 +478,18 @@ function renderDashboard() {
   $("copyLanBtn").onclick = () => { if (lanUrl) { navigator.clipboard.writeText(lanUrl); showToast("コピーしました"); } };
 }
 
-// ===== WebRTC v1.3.1 画面共有＆DataChannel操作 =====
-function stopWebRtcViewer() {
-  if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
-  webRtcUnsubs.forEach((fn) => fn && fn()); webRtcUnsubs = [];
-  if (webRtcDc) { try { webRtcDc.close(); } catch {} webRtcDc = null; }
-  if (webRtcPc) { try { webRtcPc.close(); } catch {} webRtcPc = null; }
-  const v = $("remoteVideo");
-  if (v) { v.srcObject = null; v.classList.add("hidden"); }
-  $("videoPlaceholder").classList.remove("hidden");
-  $("rtcHud").textContent = "⚪ 未接続";
-}
-
-function sendWebRtcControl(dcObj, fsType, fsPayload) {
-  if (webRtcDc && webRtcDc.readyState === "open") {
-    webRtcDc.send(JSON.stringify(dcObj));
-    return;
-  }
-  if (fsType) sendCommand(fsType, fsPayload, true);
-}
-
-async function startWebRtcViewer() {
-  stopWebRtcViewer();
-  const d = getSelectedDevice();
-  if (!d || !currentUser) return showToast("端末を選択してください");
-
-  $("rtcHud").textContent = "🔄 WebRTC P2P接続中...";
-  $("videoPlaceholder").textContent = "WebRTC 映像ストリームを確立しています...";
-
-  const sessionId = "w_" + Date.now();
-  const sessionRef = doc(db, "users", currentUser.uid, "devices", d.id, "webrtc", sessionId);
-
-  const pc = new RTCPeerConnection({
-    iceServers: [
-      { urls: "stun:stun.l.google.com:19302" },
-      { urls: "stun:stun1.l.google.com:19302" },
-      { urls: "stun:stun2.l.google.com:19302" }
-    ]
-  });
-  webRtcPc = pc;
-  pc.addTransceiver("video", { direction: "recvonly" });
-  webRtcDc = pc.createDataChannel("control", { ordered: true });
-
-  pc.ontrack = (ev) => {
-    const v = $("remoteVideo");
-    const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
-    v.srcObject = stream;
-    v.classList.remove("hidden");
-    $("videoPlaceholder").classList.add("hidden");
-    v.play().catch(() => {});
-    $("rtcHud").textContent = "🟢 映像受信開始...";
-  };
-
-  pc.onicecandidate = (ev) => {
-    if (ev.candidate) {
-      addDoc(collection(sessionRef, "viewerCandidates"), {
-        sdpMid: ev.candidate.sdpMid, sdpMLineIndex: ev.candidate.sdpMLineIndex, candidate: ev.candidate.candidate
-      });
-    }
-  };
-
-  pc.oniceconnectionstatechange = () => {
-    if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-      prevBytes = 0; prevStatsTs = 0;
-      if (statsTimer) clearInterval(statsTimer);
-      statsTimer = setInterval(async () => {
-        if (!webRtcPc) return;
-        const stats = await webRtcPc.getStats();
-        stats.forEach((st) => {
-          if (st.type === "inbound-rtp" && (st.kind === "video" || st.mediaType === "video")) {
-            const now = Date.now();
-            let mbps = 0;
-            if (prevStatsTs > 0 && now > prevStatsTs && st.bytesReceived >= prevBytes) {
-              mbps = ((st.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
-            }
-            prevBytes = st.bytesReceived || 0;
-            prevStatsTs = now;
-            const w = st.frameWidth || $("remoteVideo").videoWidth || 0;
-            const h = st.frameHeight || $("remoteVideo").videoHeight || 0;
-            const fps = Math.round(st.framesPerSecond || 0);
-            if (w > 0) $("rtcHud").textContent = `🟢 ${w}x${h} | ${fps}fps | ${mbps.toFixed(1)}Mbps`;
-          }
-        });
-      }, 1000);
-    } else if (pc.iceConnectionState === "failed") {
-      $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
-    }
-  };
-
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
-  await sendCommand("webrtc_join", { sessionId, priority: $("rtcPriority").value, shortSide: Number($("rtcRes").value), fps: Number($("rtcFps").value) }, true);
-
-  let applied = false;
-  webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
-    if (!snap.exists()) return;
-    const data = snap.data();
-    if (data.status === "screen_share_off") {
-      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
-      $("videoPlaceholder").textContent = "操作されるスマホ側で「🖥️ 画面共有ON」にしてからもう一度接続してください";
-      return;
-    }
-    if (!applied && data.answer?.sdp) {
-      applied = true;
-      await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-    }
-  }));
-
-  webRtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
-    snap.docChanges().forEach((chg) => {
-      if (chg.type === "added") {
-        const c = chg.doc.data();
-        pc.addIceCandidate(new RTCIceCandidate({ sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex, candidate: c.candidate })).catch(() => {});
-      }
-    });
-  }));
-}
-
-$("webRtcStartBtn").onclick = startWebRtcViewer;
-$("webRtcStopBtn").onclick = stopWebRtcViewer;
-document.querySelectorAll(".web-pre").forEach((btn) => {
-  btn.onclick = () => {
-    $("rtcPriority").value = btn.dataset.p;
-    $("rtcRes").value = btn.dataset.r;
-    $("rtcFps").value = btn.dataset.f;
-    showToast(`プリセット選択: ${btn.textContent}（「接続」を押して開始）`);
-  };
-});
-$("webNavWake").onclick = () => {
-  sendWebRtcControl({ type: "wake" }, "wake_screen", {});
-  showToast("画面点灯コマンドを送信しました");
-};
-document.querySelectorAll(".nav-btn").forEach((b) => {
-  b.onclick = () => {
-    const action = b.dataset.key;
-    sendWebRtcControl({ type: "nav", action }, "remote_nav", { action });
-    showToast(`操作送信: ${b.textContent}`);
-  };
-});
-$("remoteTextBtn").onclick = () => {
-  const text = $("remoteTextInput").value;
-  if (!text) return;
-  sendWebRtcControl({ type: "text", text }, "remote_text", { text });
-  $("remoteTextInput").value = "";
-  showToast("文字を送信しました");
-};
-
-const rv = $("remoteVideo");
-let vd = null;
-function getVidRatio(ev) {
-  const r = rv.getBoundingClientRect();
-  const vw = rv.videoWidth || r.width, vh = rv.videoHeight || r.height;
-  const va = vw / vh, ba = r.width / r.height;
-  let dw, dh, lx, ty;
-  if (va > ba) { dw = r.width; dh = r.width / va; lx = 0; ty = (r.height - dh) / 2; }
-  else { dh = r.height; dw = r.height * va; ty = 0; lx = (r.width - dw) / 2; }
-  return {
-    x: Math.max(0, Math.min(1, (ev.clientX - r.left - lx) / dw)),
-    y: Math.max(0, Math.min(1, (ev.clientY - r.top - ty) / dh)),
-    cx: ev.clientX, cy: ev.clientY, t: Date.now()
-  };
-}
-rv.addEventListener("pointerdown", (e) => { vd = getVidRatio(e); });
-rv.addEventListener("pointerup", (e) => {
-  if (!vd) return;
-  const vu = getVidRatio(e);
-  if (Math.hypot(vu.cx - vd.cx, vu.cy - vd.cy) < 14) {
-    sendWebRtcControl({ type: "tap", x: vu.x, y: vu.y }, "remote_tap", { x: vu.x, y: vu.y });
-  } else {
-    const dur = Math.min(900, Math.max(80, vu.t - vd.t));
-    sendWebRtcControl({ type: "swipe", x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur }, "remote_swipe", { x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur });
-  }
-  vd = null;
-});
-
-// ===== 通知・アプリ・カメラ・その他 =====
-function renderNotifs() {
-  const kw = $("notifSearchInput").value.trim().toLowerCase();
-  const bar = $("mutedAppsBar"); bar.innerHTML = "";
-  mutedPkgs.forEach((pkg) => {
-    const b = document.createElement("button"); b.className = "sm"; b.textContent = `🔇 ${pkg} ×`;
-    b.onclick = () => { mutedPkgs.delete(pkg); localStorage.setItem("ld_muted_pkgs", JSON.stringify([...mutedPkgs])); renderNotifs(); };
-    bar.appendChild(b);
-  });
-  const list = $("notifList"); list.innerHTML = "";
-  allNotifs.filter((n) => !mutedPkgs.has(n.packageName) && (!kw || `${n.appName} ${n.title} ${n.text}`.toLowerCase().includes(kw)))
-    .forEach((n) => {
-      const div = document.createElement("div"); div.className = "item";
-      const time = n.createdAt?.toDate ? n.createdAt.toDate().toLocaleString("ja-JP") : "";
-      div.innerHTML = `<div class="item-meta"><span><strong>${escapeHtml(n.appName)}</strong> (${escapeHtml(n.deviceName)})</span><span>${time}</span></div><div style="font-weight:700">${escapeHtml(n.title)}</div><div class="muted">${escapeHtml(n.text)}</div><div class="row mt"><button class="sm mute-btn">🔇 ミュート</button></div>`;
-      div.querySelector(".mute-btn").onclick = () => { if (n.packageName) { mutedPkgs.add(n.packageName); localStorage.setItem("ld_muted_pkgs", JSON.stringify([...mutedPkgs])); renderNotifs(); } };
-      list.appendChild(div);
-    });
-}
-$("notifSearchInput").oninput = renderNotifs;
-
-function renderApps() {
-  const kw = $("appSearchInput").value.trim().toLowerCase();
-  const list = $("appList"); list.innerHTML = "";
-  const d = getSelectedDevice();
-  const filtered = allApps.filter((a) => !kw || `${a.name} ${a.pkg}`.toLowerCase().includes(kw));
-  if (!filtered.length) { list.innerHTML = `<div class="muted">「🔄 一覧を取得」を押してください。</div>`; return; }
-  filtered.forEach((a) => {
-    const div = document.createElement("div"); div.className = "item";
-    const apkUrl = d?.localIp ? `http://${d.localIp}:${d.serverPort || 8080}/api/apk?pkg=${encodeURIComponent(a.pkg)}&token=${encodeURIComponent(d.serverToken || "")}` : "";
-    div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${escapeHtml(a.name)}</strong> <span class="badge">v${escapeHtml(a.ver)}</span><div class="muted">${escapeHtml(a.pkg)} (${a.sizeMb} MB)</div></div>${apkUrl ? `<a href="${apkUrl}" target="_blank"><button class="sm primary">⬇ APK</button></a>` : ""}</div>`;
-    list.appendChild(div);
-  });
-}
-$("appSearchInput").oninput = renderApps;
-
-function renderAdminDevices() {
-  const box = $("adminDeviceList"); box.innerHTML = "";
-  devices.forEach((d) => {
-    const div = document.createElement("div"); div.className = "item";
-    div.innerHTML = `<strong>${escapeHtml(d.model || d.id)}</strong><div class="muted">IP: ${escapeHtml(d.localIp || "--")} / 電池: ${d.battery ?? "--"}% / v${escapeHtml(d.appVersion || "1.0")}</div>`;
-    box.appendChild(div);
-  });
-}
-
 async function sendCommand(type, payload = {}, silent = false) {
-  const d = getSelectedDevice();
-  if (!currentUser || !d) return !silent && showToast("端末を選択してください");
+  const d = getActiveDevice();
+  if (!currentUser || !d) return !silent && showToast("機種を選択してください");
+  const fullPayload = { ...payload, viewerName: detectViewerLabel() };
+  if (unlockedPassHash) fullPayload.passHash = unlockedPassHash;
   await addDoc(collection(db, "users", currentUser.uid, "devices", d.id, "commands"), {
-    type, payload, status: "pending", createdAt: serverTimestamp()
+    type, payload: fullPayload, status: "pending", createdAt: serverTimestamp()
   });
   if (!silent) showToast("送信しました！");
 }
 
-$("refreshBtn").onclick = () => sendCommand("refresh_status");
-$("findStartBtn").onclick = () => sendCommand("find_device_start");
-$("findStopBtn").onclick = () => sendCommand("find_device_stop");
-$("sendToastBtn").onclick = () => { sendCommand("toast_vibrate", { text: $("toastMsgInput").value.trim() || "LinkerDroid!" }); $("toastMsgInput").value = ""; };
-$("openUrlBtn").onclick = () => { const u = $("remoteUrlInput").value.trim(); if (u) { sendCommand("open_url", { url: u }); $("remoteUrlInput").value = ""; } };
-$("mediaPrevBtn").onclick = () => sendCommand("media_control", { action: "prev" });
-$("mediaPlayBtn").onclick = () => sendCommand("media_control", { action: "play_pause" });
-$("mediaNextBtn").onclick = () => sendCommand("media_control", { action: "next" });
-$("volMediaRange").onchange = (e) => { $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
-$("volRingRange").onchange = (e) => { $("volRingVal").textContent = e.target.value; sendCommand("set_volume", { stream: "ring", level: Number(e.target.value) }); };
-$("enableBrowserNotifBtn").onclick = async () => { const p = await Notification.requestPermission(); showToast(p === "granted" ? "ONにしました" : "拒否されました"); };
-$("clearNotifBtn").onclick = async () => { if (!confirm("通知履歴を削除しますか？")) return; const s = await getDocs(collection(db, "users", currentUser.uid, "notifications")); for (const d of s.docs) await deleteDoc(d.ref); };
-$("saveBatAlertBtn").onclick = async () => { await setDoc(doc(db, "users", currentUser.uid, "settings", "alerts"), { batLow: Number($("batLowInput").value) || 20, batHigh: Number($("batHighInput").value) || 80 }, { merge: true }); showToast("保存しました"); };
-$("camSnapBtn").onclick = () => sendCommand("camera_snap", { facing: $("camFacingSelect").value, flash: $("camFlashCheck").checked });
-
-function stopCamLive() { if (camLiveTimer) { clearInterval(camLiveTimer); camLiveTimer = null; } $("camLiveBtn").textContent = "🎥 LANライブ"; }
-$("camLiveBtn").onclick = () => {
-  if (camLiveTimer) { stopCamLive(); return; }
-  const d = getSelectedDevice(); if (!d?.localIp) return showToast("ローカルIP未取得");
-  const img = $("camLiveImg"); img.classList.remove("hidden"); $("camLiveBtn").textContent = "⏹ 停止";
-  const fn = () => { img.src = `http://${d.localIp}:${d.serverPort || 8080}/api/camera/snap?facing=${$("camFacingSelect").value}&flash=${$("camFlashCheck").checked ? "1" : "0"}&token=${encodeURIComponent(d.serverToken || "")}&t=${Date.now()}`; };
-  fn(); camLiveTimer = setInterval(fn, 1500);
-};
-$("ttsSendBtn").onclick = () => { const t = $("ttsInput").value.trim(); if (t) { sendCommand("speak_text", { text: t }); $("ttsInput").value = ""; } };
-$("recStartBtn").onclick = () => sendCommand("record_audio", { seconds: Number($("recSecSelect").value) || 5 });
-$("syncAppsBtn").onclick = () => sendCommand("sync_apps");
-$("clipSendBtn").onclick = async () => { const t = $("clipInput").value; if (!t.trim()) return; await addDoc(collection(db, "users", currentUser.uid, "clipboard"), { text: t, source: "Web", createdAt: serverTimestamp() }); if (getSelectedDevice()) sendCommand("set_clipboard", { text: t }, true); $("clipInput").value = ""; };
-$("clipReadBrowserBtn").onclick = async () => { try { $("clipInput").value = await navigator.clipboard.readText(); } catch {} };
-$("tlSendBtn").onclick = async () => { const t = $("tlInput").value.trim(); if (!t) return; await addDoc(collection(db, "users", currentUser.uid, "timeline"), { text: t, sender: "Web", createdAt: serverTimestamp() }); $("tlInput").value = ""; };
-async function uploadSmallFile(inp) {
-  const f = inp.files?.[0]; if (!f) return;
-  if (f.size > 520 * 1024) return showToast("500KB超はLANファイルサーバーを使ってください");
-  const r = new FileReader(); r.onload = async () => { await addDoc(collection(db, "users", currentUser.uid, "timeline"), { text: "", fileName: f.name, fileType: f.type, fileData: r.result, sender: "Web", createdAt: serverTimestamp() }); inp.value = ""; showToast("送信しました"); };
-  r.readAsDataURL(f);
-}
-$("tlFileBtn").onclick = () => uploadSmallFile($("tlFileInput"));
-$("quickFileSendBtn").onclick = () => uploadSmallFile($("quickFileInput"));
-
-async function checkLatestRelease() {
-  try {
-    const res = await fetch(REPO_API); const data = await res.json();
-    const apk = (data.assets || []).find((a) => a.name.endsWith(".apk"));
-    $("releaseInfo").textContent = `最新リリース: ${data.tag_name}`;
-    if (apk) $("downloadApkBtn").href = apk.browser_download_url;
-  } catch { $("releaseInfo").textContent = "取得待ち"; }
-}
-$("checkReleaseBtn").onclick = checkLatestRelease;
-
-$("resetDataBtn").onclick = async () => {
-  if ($("resetConfirmInput").value.trim() !== "RESET" || !confirm("削除しますか？")) return;
-  for (const c of ["clipboard", "timeline", "notifications", "camera_snaps", "devices"]) {
-    const s = await getDocs(collection(db, "users", currentUser.uid, c));
-    for (const d of s.docs) await deleteDoc(d.ref);
-  }
-  $("resetConfirmInput").value = ""; showToast("リセットしました");
-};
-$("adminSaveBtn").onclick = async () => {
-  try { await setDoc(doc(db, "system", "config"), { notice: $("adminNoticeInput").value.trim(), latestVersion: $("adminVersionInput").value.trim() || "1.5.1", updatedAt: serverTimestamp() }, { merge: true }); showToast("保存しました"); }
-  catch (e) { showToast("権限エラー: " + e.message); }
-};
-
-
-// ===== v1.5.0 Web/iOS Safari 通話・ビデ通・アクセス通知対応 =====
-let webBgmOn = true, webMicOn = false, webCamOn = false;
-let webCamFacing = "user";
-let webSessionMode = "screen";
-let webActiveSessionId = "";
-let webViewOnly = false, webHostAllowsRemote = true;
-let webHostNeedsVoice = false, webHostNeedsCam = false;
-let webBgmDc = null, webAudioCtx = null, webNextPlayTime = 0;
-let webMicTrack = null, webCamTrack = null, webCamSender = null, webMicSender = null;
-
-function bindClick(id, fn) { const el = $(id); if (el) el.onclick = fn; }
-function bindChange(id, fn) { const el = $(id); if (el) el.onchange = fn; }
-
-function detectViewerLabel() {
-  const ua = navigator.userAgent || "";
-  if (/iPhone/i.test(ua)) return "iPhone (Safari)";
-  if (/iPad/i.test(ua)) return "iPad (Safari)";
-  if (/Android/i.test(ua)) return "Android Web";
-  return "PC Web";
-}
-
-function refreshWebCallUi() {
-  const bBgm = $("webBgmToggle"), bMic = $("webMicToggle"), bCam = $("webCamToggle"), bFlip = $("webCamFlipBtn");
-  if (bBgm) bBgm.textContent = webBgmOn ? "🔊 BGM:ON" : "🔇 BGM:OFF";
-  if (bMic) bMic.textContent = webMicOn ? "🎤 マイク:ON" : "🎤 マイク:OFF";
-  if (bCam) bCam.textContent = webCamOn ? "📷 カメラ:ON" : "📷 カメラ:OFF";
-  if (bFlip) bFlip.classList.toggle("hidden", !webCamOn);
-  const area = $("webRemoteControlArea");
-  const isCall = (webSessionMode === "voice_call" || webSessionMode === "video_call");
-  if (area) area.classList.toggle("hidden", isCall || webViewOnly || !webHostAllowsRemote);
-
-  const myCam = $("myCamVideo");
-  if (myCam) {
-    if (webCamOn && webCamTrack && webCamTrack.readyState === "live") {
-      if (!myCam.srcObject) myCam.srcObject = new MediaStream([webCamTrack]);
-      myCam.classList.remove("hidden");
-      myCam.play().catch(() => {});
-    } else {
-      myCam.srcObject = null;
-      myCam.classList.add("hidden");
-    }
-  }
-}
-
+// ===== WebRTC 共通エンジン（画面共有・音声通話・ビデオ通話・リアルタイムカメラ） =====
 function unlockIosAudioInGesture() {
   try {
     if (!webAudioCtx) {
@@ -622,7 +503,7 @@ function unlockIosAudioInGesture() {
 }
 
 function playBgmPcmChunk(arrayBuf) {
-  if (!webBgmOn || webSessionMode !== "screen" || !arrayBuf || arrayBuf.byteLength < 2) return;
+  if (!webBgmOn || activeSessionMode !== "screen" || !arrayBuf || arrayBuf.byteLength < 2) return;
   try {
     if (!webAudioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
@@ -653,7 +534,6 @@ async function acquireWebMicInGesture() {
   if (webMicTrack) webMicTrack.enabled = true;
   return webMicTrack;
 }
-
 async function acquireWebCamInGesture() {
   if (webCamTrack && webCamTrack.readyState === "live") { webCamTrack.enabled = true; return webCamTrack; }
   const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: webCamFacing, width: { ideal: 640 }, height: { ideal: 480 } } });
@@ -661,42 +541,92 @@ async function acquireWebCamInGesture() {
   if (webCamTrack) webCamTrack.enabled = true;
   return webCamTrack;
 }
-
 function stopWebLocalTracks() {
   if (webMicTrack) { try { webMicTrack.stop(); } catch {} webMicTrack = null; }
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
   refreshWebCallUi();
 }
 
-function notifyWebLeave() {
-  if (webActiveSessionId) {
-    try { sendWebRtcControl({ type: "bye" }, null, {}); } catch {}
-    sendCommand("webrtc_leave", { sessionId: webActiveSessionId }, true);
-    webActiveSessionId = "";
+function refreshWebCallUi() {
+  $("webBgmToggle").textContent = webBgmOn ? "🔊 BGM:ON" : "🔇 BGM:OFF";
+  $("webMicToggle").textContent = webMicOn ? "🎤 マイク:ON" : "🎤 マイク:OFF";
+  $("webCamToggle").textContent = webCamOn ? "📷 カメラ:ON" : "📷 カメラ:OFF";
+  $("webCamFlipBtn").classList.toggle("hidden", !webCamOn);
+  const isCall = (activeSessionMode === "voice_call" || activeSessionMode === "video_call");
+  $("webRemoteControlArea").classList.toggle("hidden", isCall || webViewOnly || !webHostAllowsRemote);
+
+  const myCam = $("myCamVideo");
+  if (webCamOn && webCamTrack && webCamTrack.readyState === "live") {
+    if (!myCam.srcObject) myCam.srcObject = new MediaStream([webCamTrack]);
+    myCam.classList.remove("hidden");
+    myCam.play().catch(() => {});
+  } else {
+    myCam.srcObject = null;
+    myCam.classList.add("hidden");
   }
 }
 
-async function startWebRtcViewerV15(mode = webSessionMode) {
-  webSessionMode = mode;
-  notifyWebLeave();
-  stopWebRtcViewer();
-  webCamSender = null; webMicSender = null; webBgmDc = null;
-  if ($("hostCamVideo")) { $("hostCamVideo").srcObject = null; $("hostCamVideo").classList.add("hidden"); }
+function sendRtcControl(dcObj, fsType, fsPayload) {
+  const isCall = (activeSessionMode === "voice_call" || activeSessionMode === "video_call" || activeSessionMode === "camera_live");
+  if ((isCall || webViewOnly || !webHostAllowsRemote) && ["tap", "swipe", "nav", "text"].includes(dcObj?.type)) return;
+  if (rtcCtrlDc && rtcCtrlDc.readyState === "open") {
+    rtcCtrlDc.send(JSON.stringify(dcObj));
+    return;
+  }
+  if (fsType) sendCommand(fsType, fsPayload, true);
+}
 
-  const d = getSelectedDevice();
-  if (!d || !currentUser) return showToast("端末を選択してください");
+function stopRtcSession(sendBye = false) {
+  if (sendBye && activeSessionId) {
+    try { if (rtcCtrlDc && rtcCtrlDc.readyState === "open") rtcCtrlDc.send(JSON.stringify({ type: "bye" })); } catch {}
+    sendCommand("webrtc_leave", { sessionId: activeSessionId }, true);
+    activeSessionId = "";
+  }
+  if (statsTimer) { clearInterval(statsTimer); statsTimer = null; }
+  rtcUnsubs.forEach((f) => f && f()); rtcUnsubs = [];
+  if (rtcCtrlDc) { try { rtcCtrlDc.close(); } catch {} rtcCtrlDc = null; }
+  if (rtcBgmDc) { try { rtcBgmDc.close(); } catch {} rtcBgmDc = null; }
+  if (rtcPc) { try { rtcPc.close(); } catch {} rtcPc = null; }
+  webCamSender = null; webMicSender = null;
+
+  $("remoteVideo").srcObject = null; $("remoteVideo").classList.add("hidden");
+  $("hostCamVideo").srcObject = null; $("hostCamVideo").classList.add("hidden");
+  $("videoPlaceholder").classList.remove("hidden");
+  $("rtcHud").textContent = "⚪ 未接続";
+
+  $("liveCamVideo").srcObject = null; $("liveCamVideo").classList.add("hidden");
+  $("liveCamPlaceholder").classList.remove("hidden");
+  $("liveCamHud").textContent = "⚪ 停止中";
+  $("liveCamFlipBtn").classList.add("hidden");
+  $("liveCamSnapBtn").classList.add("hidden");
+  $("liveCamStopBtn").classList.add("hidden");
+}
+
+async function startRtcSession(mode) {
+  activeSessionMode = mode;
+  stopRtcSession(true);
+
+  const d = getActiveDevice();
+  if (!d || !currentUser) return showToast("機種を選択してください");
 
   const isCall = (mode === "voice_call" || mode === "video_call");
-  webViewOnly = isCall ? true : ($("rtcViewOnly")?.value === "view");
-  const wantVoice = isCall || webMicOn || webHostNeedsVoice;
-  const wantCam = (mode === "video_call") || webCamOn || webHostNeedsCam;
+  const isCamLive = (mode === "camera_live");
+  webViewOnly = (isCall || isCamLive) ? true : ($("rtcViewOnly").value === "view");
+  const wantVoice = !isCamLive && (isCall || webMicOn || webHostNeedsVoice);
+  const wantCam = !isCamLive && ((mode === "video_call") || webCamOn || webHostNeedsCam);
   refreshWebCallUi();
 
-  if ($("rtcHud")) $("rtcHud").textContent = mode === "voice_call" ? "📞 音声通話発信中..." : mode === "video_call" ? "📹 ビデオ通話発信中..." : "🔄 画面共有接続中...";
-  if ($("videoPlaceholder")) $("videoPlaceholder").textContent = isCall ? "相手スマホへ通話を接続しています..." : "映像・音声ストリームを確立しています...";
+  if (isCamLive) {
+    $("liveCamHud").textContent = "🔄 ライブカメラ接続中...";
+    $("liveCamPlaceholder").textContent = "相手スマホのカメラを起動しています...";
+    $("liveCamStopBtn").classList.remove("hidden");
+  } else {
+    $("rtcHud").textContent = mode === "voice_call" ? "📞 音声通話発信中..." : mode === "video_call" ? "📹 ビデオ通話発信中..." : "🔄 画面共有接続中...";
+    $("videoPlaceholder").textContent = isCall ? "相手スマホへ通話を接続しています..." : "映像・音声ストリームを確立しています...";
+  }
 
   const sessionId = "w_" + Date.now();
-  webActiveSessionId = sessionId;
+  activeSessionId = sessionId;
   const sessionRef = doc(db, "users", currentUser.uid, "devices", d.id, "webrtc", sessionId);
 
   const pc = new RTCPeerConnection({
@@ -706,7 +636,7 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
       { urls: "stun:stun2.l.google.com:19302" }
     ]
   });
-  webRtcPc = pc;
+  rtcPc = pc;
 
   if (!isCall) pc.addTransceiver("video", { direction: "recvonly" });
 
@@ -717,7 +647,6 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
       webCamSender = pc.addTransceiver("video", { direction: "recvonly" }).sender;
     }
   }
-
   if (wantVoice) {
     if (webMicOn && webMicTrack && webMicTrack.readyState === "live") {
       webMicSender = pc.addTrack(webMicTrack, new MediaStream([webMicTrack]));
@@ -726,60 +655,69 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
     }
   }
 
-  webRtcDc = pc.createDataChannel("control", { ordered: true });
-  webRtcDc.onopen = () => {
-    sendWebRtcControl({ type: "bgm_pref", enabled: !isCall && webBgmOn }, null, {});
-    sendWebRtcControl({ type: "viewer_cam", enabled: webCamOn && !!webCamTrack }, null, {});
+  rtcCtrlDc = pc.createDataChannel("control", { ordered: true });
+  rtcCtrlDc.onopen = () => {
+    sendRtcControl({ type: "bgm_pref", enabled: !isCall && !isCamLive && webBgmOn }, null, {});
+    sendRtcControl({ type: "viewer_cam", enabled: !isCamLive && webCamOn && !!webCamTrack }, null, {});
   };
-  webRtcDc.onmessage = (ev) => {
+  rtcCtrlDc.onmessage = (ev) => {
     try {
       const msg = JSON.parse(ev.data);
       if (msg.type === "host_kick") {
-        showToast("⛔ 相手側で接続が終了されました");
-        stopWebRtcViewer(); stopWebLocalTracks();
-        webActiveSessionId = "";
+        showToast("⛔ " + (msg.reason || "相手側で接続が終了されました"));
+        stopRtcSession(false); stopWebLocalTracks(); activeSessionId = "";
       } else if (msg.type === "host_remote_allowed") {
         webHostAllowsRemote = !!msg.enabled; refreshWebCallUi();
       } else if (msg.type === "host_cam") {
         if (!msg.enabled) webHostNeedsCam = false;
-        if (!isCall) $("hostCamVideo")?.classList.toggle("hidden", !msg.enabled);
+        if (!isCall && !isCamLive) $("hostCamVideo").classList.toggle("hidden", !msg.enabled);
       } else if (msg.type === "host_mic_off") {
         webHostNeedsVoice = false;
-        if (!webMicOn && !isCall) startWebRtcViewerV15("screen");
+        if (!webMicOn && !isCall && !isCamLive) startRtcSession("screen");
       } else if (msg.type === "renegotiate") {
         if (msg.reason === "host_mic") webHostNeedsVoice = true;
         if (msg.reason === "host_cam") webHostNeedsCam = true;
         if (msg.reason === "host_voice_off") webHostNeedsVoice = false;
-        startWebRtcViewerV15(webSessionMode);
+        startRtcSession(activeSessionMode);
       }
     } catch {}
   };
 
-  if (!isCall) {
-    webBgmDc = pc.createDataChannel("bgm", { ordered: false, maxRetransmits: 0 });
-    webBgmDc.binaryType = "arraybuffer";
-    webBgmDc.onmessage = (ev) => {
+  if (!isCall && !isCamLive) {
+    rtcBgmDc = pc.createDataChannel("bgm", { ordered: false, maxRetransmits: 0 });
+    rtcBgmDc.binaryType = "arraybuffer";
+    rtcBgmDc.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) playBgmPcmChunk(ev.data);
       else if (ev.data instanceof Blob) ev.data.arrayBuffer().then(playBgmPcmChunk);
     };
   }
 
-  let gotMainVideo = false;
+  let gotMain = false;
   pc.ontrack = (ev) => {
     const mid = ev.transceiver?.mid;
     const stream = (ev.streams && ev.streams[0]) ? ev.streams[0] : new MediaStream([ev.track]);
     if (ev.track.kind === "audio") {
       const aud = $("remoteVoiceAudio");
-      if (aud) { aud.srcObject = stream; aud.muted = false; aud.volume = 1.0; aud.play().catch(() => {}); }
+      aud.srcObject = stream; aud.muted = false; aud.volume = 1.0; aud.play().catch(() => {});
     } else if (ev.track.kind === "video") {
-      if (isCall || mid === "0" || (!mid && !gotMainVideo)) {
-        gotMainVideo = true;
+      if (isCamLive) {
+        const lv = $("liveCamVideo");
+        lv.srcObject = stream; lv.classList.remove("hidden");
+        $("liveCamPlaceholder").classList.add("hidden");
+        $("liveCamFlipBtn").classList.remove("hidden");
+        $("liveCamSnapBtn").classList.remove("hidden");
+        lv.play().catch(() => {});
+        return;
+      }
+      if (isCall || mid === "0" || (!mid && !gotMain)) {
+        gotMain = true;
         const v = $("remoteVideo");
-        if (v) { v.srcObject = stream; v.classList.remove("hidden"); v.play().catch(() => {}); }
-        $("videoPlaceholder")?.classList.add("hidden");
+        v.srcObject = stream; v.classList.remove("hidden");
+        $("videoPlaceholder").classList.add("hidden");
+        v.play().catch(() => {});
       } else {
         const cv = $("hostCamVideo");
-        if (cv) { cv.srcObject = stream; cv.classList.remove("hidden"); cv.play().catch(() => {}); }
+        cv.srcObject = stream; cv.classList.remove("hidden"); cv.play().catch(() => {});
       }
     }
   };
@@ -795,22 +733,17 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   let callStartTs = 0;
   pc.oniceconnectionstatechange = () => {
     if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-      callStartTs = Date.now();
-      prevBytes = 0; prevStatsTs = 0;
-      if (mode === "voice_call" && $("videoPlaceholder")) {
-        $("videoPlaceholder").textContent = "📞 音声通話中（ミュートや切断は上のボタンから操作できます）";
-      }
+      callStartTs = Date.now(); prevBytes = 0; prevStatsTs = 0;
+      if (mode === "voice_call") $("videoPlaceholder").textContent = "📞 音声通話中（ミュートや切断は上のボタンから操作できます）";
       if (statsTimer) clearInterval(statsTimer);
       statsTimer = setInterval(async () => {
-        if (!webRtcPc) return;
+        if (!rtcPc) return;
         if (mode === "voice_call") {
           const sec = Math.floor((Date.now() - callStartTs) / 1000);
-          const mm = String(Math.floor(sec / 60)).padStart(2, "0");
-          const ss = String(sec % 60).padStart(2, "0");
-          if ($("rtcHud")) $("rtcHud").textContent = `📞 音声通話中 ${mm}:${ss}`;
+          $("rtcHud").textContent = `📞 音声通話中 ${String(Math.floor(sec / 60)).padStart(2, "0")}:${String(sec % 60).padStart(2, "0")}`;
           return;
         }
-        const stats = await webRtcPc.getStats();
+        const stats = await rtcPc.getStats();
         let best = null;
         stats.forEach((st) => {
           if (st.type === "inbound-rtp" && (st.kind === "video" || st.mediaType === "video")) {
@@ -824,12 +757,14 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
             mbps = ((best.bytesReceived - prevBytes) * 8) / ((now - prevStatsTs) * 1000);
           }
           prevBytes = best.bytesReceived || 0; prevStatsTs = now;
-          const tag = mode === "video_call" ? "📹" : ((webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮");
-          if ($("rtcHud")) $("rtcHud").textContent = `${tag} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
+          const hudText = `${isCamLive ? "📷" : mode === "video_call" ? "📹" : ((webViewOnly || !webHostAllowsRemote) ? "👀" : "🎮")} ${best.frameWidth}x${best.frameHeight} | ${Math.round(best.framesPerSecond || 0)}fps | ${mbps.toFixed(1)}Mbps`;
+          if (isCamLive) $("liveCamHud").textContent = hudText;
+          else $("rtcHud").textContent = hudText;
         }
       }, 1000);
     } else if (pc.iceConnectionState === "failed") {
-      if ($("rtcHud")) $("rtcHud").textContent = "🔴 接続失敗（再接続を押してください）";
+      if (isCamLive) $("liveCamHud").textContent = "🔴 接続失敗";
+      else $("rtcHud").textContent = "🔴 接続失敗（再接続してください）";
     }
   };
 
@@ -838,32 +773,36 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   await setDoc(sessionRef, { offer: { type: offer.type, sdp: offer.sdp }, status: "offering", createdAt: serverTimestamp() });
   await sendCommand("webrtc_join", {
     sessionId,
-    priority: $("rtcPriority")?.value || "smooth",
-    shortSide: Number($("rtcRes")?.value || 720),
-    fps: Number($("rtcFps")?.value || 60),
-    wantBgm: !isCall && webBgmOn,
+    priority: $("rtcPriority").value,
+    shortSide: Number($("rtcRes").value),
+    fps: Number($("rtcFps").value),
+    wantBgm: !isCall && !isCamLive && webBgmOn,
     wantVoice,
     sessionMode: mode,
-    viewerName: detectViewerLabel(),
-    viewOnly: webViewOnly
+    viewOnly: webViewOnly,
+    camFacing: liveCamFacing
   }, true);
 
   let applied = false;
-  webRtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
+  rtcUnsubs.push(onSnapshot(sessionRef, async (snap) => {
     if (!snap.exists()) return;
     const data = snap.data();
+    if (data.status === "auth_failed") {
+      lockWorkspace("🔒 アクセスパスワードが違います。再認証してください。");
+      return;
+    }
     if (data.status === "ended_by_host") {
       showToast("⛔ 相手側で接続が終了されました");
-      stopWebRtcViewer(); stopWebLocalTracks();
-      webActiveSessionId = "";
+      stopRtcSession(false); stopWebLocalTracks(); activeSessionId = "";
       return;
     }
     if (data.status === "screen_share_off") {
-      if ($("rtcHud")) $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
+      $("rtcHud").textContent = "⚪ 相手の画面共有がOFFです";
       return;
     }
     if (data.status === "error") {
-      if ($("rtcHud")) $("rtcHud").textContent = "🔴 相手エラー: " + (data.error || "不明");
+      const msg = "🔴 相手エラー: " + (data.error || "不明");
+      if (isCamLive) $("liveCamHud").textContent = msg; else $("rtcHud").textContent = msg;
       return;
     }
     if (!applied && data.answer?.sdp) {
@@ -872,7 +811,7 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
     }
   }));
 
-  webRtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
+  rtcUnsubs.push(onSnapshot(collection(sessionRef, "hostCandidates"), (snap) => {
     snap.docChanges().forEach((chg) => {
       if (chg.type === "added") {
         const c = chg.doc.data();
@@ -882,52 +821,87 @@ async function startWebRtcViewerV15(mode = webSessionMode) {
   }));
 }
 
-bindClick("webVoiceCallBtn", async () => {
+// ===== ライブカメラ（ビデオ形式＆見ながらシャッター保存） =====
+$("liveCamStartBtn").onclick = () => {
+  liveCamFacing = $("camFacingSelect").value;
+  startRtcSession("camera_live");
+};
+$("liveCamFlipBtn").onclick = () => {
+  liveCamFacing = (liveCamFacing === "back") ? "front" : "back";
+  $("camFacingSelect").value = liveCamFacing;
+  sendRtcControl({ type: "cam_flip" }, null, {});
+  showToast(`🔄 カメラを切り替えました (${liveCamFacing === "front" ? "前面" : "背面"})`);
+};
+$("liveCamSnapBtn").onclick = async () => {
+  const v = $("liveCamVideo");
+  const d = getActiveDevice();
+  if (!v || !v.videoWidth || !currentUser || !d) return showToast("映像の受信待ちです");
+  const canvas = document.createElement("canvas");
+  canvas.width = v.videoWidth;
+  canvas.height = v.videoHeight;
+  canvas.getContext("2d").drawImage(v, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.78);
+  await addDoc(collection(db, "users", currentUser.uid, "camera_snaps"), {
+    facing: liveCamFacing,
+    deviceName: d.name || d.model || "Android",
+    imageData: dataUrl,
+    createdAt: serverTimestamp()
+  });
+  showToast("📸 ライブ映像をシャッター保存しました！");
+};
+$("liveCamStopBtn").onclick = () => stopRtcSession(true);
+
+// ===== 画面共有・通話・操作イベント =====
+document.querySelectorAll(".web-pre").forEach((btn) => {
+  btn.onclick = () => {
+    $("rtcPriority").value = btn.dataset.p;
+    $("rtcRes").value = btn.dataset.r;
+    $("rtcFps").value = btn.dataset.f;
+    showToast(`プリセット選択: ${btn.textContent}`);
+  };
+});
+$("webVoiceCallBtn").onclick = async () => {
   unlockIosAudioInGesture();
-  webHostNeedsVoice = false; webHostNeedsCam = false;
-  webCamOn = false;
+  webHostNeedsVoice = false; webHostNeedsCam = false; webCamOn = false;
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
   try { await acquireWebMicInGesture(); webMicOn = true; }
   catch (e) { return showToast("マイク許可が必要です: " + e.message); }
-  startWebRtcViewerV15("voice_call");
-});
-
-bindClick("webVideoCallBtn", async () => {
+  startRtcSession("voice_call");
+};
+$("webVideoCallBtn").onclick = async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
   try { await acquireWebMicInGesture(); webMicOn = true; }
   catch (e) { return showToast("マイク許可が必要です: " + e.message); }
   try { await acquireWebCamInGesture(); webCamOn = true; }
-  catch { webCamOn = false; showToast("カメラ許可なし（受信のみで開始します）"); }
-  startWebRtcViewerV15("video_call");
-});
-
-bindClick("webRtcStartBtn", async () => {
+  catch { webCamOn = false; showToast("カメラ許可なし（受信のみで開始）"); }
+  startRtcSession("video_call");
+};
+$("webRtcStartBtn").onclick = async () => {
   unlockIosAudioInGesture();
   webHostNeedsVoice = false; webHostNeedsCam = false;
   try {
     if (webMicOn) await acquireWebMicInGesture();
     if (webCamOn) await acquireWebCamInGesture();
   } catch (e) { showToast("マイク/カメラ許可が必要です: " + e.message); }
-  startWebRtcViewerV15("screen");
-});
-
-bindClick("webRtcStopBtn", () => {
-  notifyWebLeave();
-  stopWebRtcViewer();
-  stopWebLocalTracks();
-  webMicOn = false; webCamOn = false;
-  refreshWebCallUi();
-});
-
-bindChange("rtcViewOnly", (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); });
-bindClick("webBgmToggle", () => {
+  startRtcSession("screen");
+};
+$("webRtcStopBtn").onclick = () => {
+  stopRtcSession(true); stopWebLocalTracks(); webMicOn = false; webCamOn = false; refreshWebCallUi();
+};
+$("webFullscreenBtn").onclick = () => {
+  const st = $("remoteStage");
+  if (!document.fullscreenElement) (st.requestFullscreen || st.webkitRequestFullscreen)?.call(st);
+  else (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+};
+$("rtcViewOnly").onchange = (e) => { webViewOnly = (e.target.value === "view"); refreshWebCallUi(); };
+$("webBgmToggle").onclick = () => {
   unlockIosAudioInGesture();
   webBgmOn = !webBgmOn;
-  sendWebRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
+  sendRtcControl({ type: "bgm_pref", enabled: webBgmOn }, null, {});
   refreshWebCallUi();
-});
-bindClick("webMicToggle", async () => {
+};
+$("webMicToggle").onclick = async () => {
   unlockIosAudioInGesture();
   if (!webMicOn) {
     try { await acquireWebMicInGesture(); webMicOn = true; }
@@ -937,103 +911,192 @@ bindClick("webMicToggle", async () => {
     if (webMicTrack) { try { webMicTrack.stop(); } catch {} webMicTrack = null; }
   }
   refreshWebCallUi();
-  if (webRtcPc) startWebRtcViewerV15(webSessionMode);
-});
-bindClick("webCamToggle", async () => {
+  if (rtcPc && activeSessionMode !== "camera_live") startRtcSession(activeSessionMode);
+};
+$("webCamToggle").onclick = async () => {
   unlockIosAudioInGesture();
   if (!webCamOn) {
     try { await acquireWebCamInGesture(); webCamOn = true; }
     catch (e) { return showToast("カメラ許可エラー: " + e.message); }
-    if (webSessionMode === "voice_call") webSessionMode = "video_call";
+    if (activeSessionMode === "voice_call") activeSessionMode = "video_call";
   } else {
     webCamOn = false;
     if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
     if (webCamSender) try { await webCamSender.replaceTrack(null); } catch {}
-    sendWebRtcControl({ type: "viewer_cam", enabled: false }, null, {});
+    sendRtcControl({ type: "viewer_cam", enabled: false }, null, {});
   }
   refreshWebCallUi();
-  if (webRtcPc && webCamOn) startWebRtcViewerV15(webSessionMode);
-});
-bindClick("webCamFlipBtn", async () => {
+  if (rtcPc && webCamOn && activeSessionMode !== "camera_live") startRtcSession(activeSessionMode);
+};
+$("webCamFlipBtn").onclick = async () => {
   webCamFacing = (webCamFacing === "user") ? "environment" : "user";
   if (webCamTrack) { try { webCamTrack.stop(); } catch {} webCamTrack = null; }
   try {
-    const newTrack = await acquireWebCamInGesture();
-    if (webCamSender && newTrack) await webCamSender.replaceTrack(newTrack);
-    const myCam = $("myCamVideo");
-    if (myCam && newTrack) myCam.srcObject = new MediaStream([newTrack]);
+    const nt = await acquireWebCamInGesture();
+    if (webCamSender && nt) await webCamSender.replaceTrack(nt);
+    if (nt) $("myCamVideo").srcObject = new MediaStream([nt]);
     refreshWebCallUi();
   } catch (e) { showToast("カメラ切替失敗: " + e.message); }
-});
-
-document.querySelectorAll(".web-pre").forEach((btn) => {
-  btn.onclick = () => {
-    if ($("rtcPriority")) $("rtcPriority").value = btn.dataset.p;
-    if ($("rtcRes")) $("rtcRes").value = btn.dataset.r;
-    if ($("rtcFps")) $("rtcFps").value = btn.dataset.f;
-    showToast(`プリセット選択: ${btn.textContent}`);
-  };
-});
-
-window.addEventListener("beforeunload", notifyWebLeave);
-
-const _origSendCtrl = sendWebRtcControl;
-sendWebRtcControl = (dcObj, fsType, fsPayload) => {
-  const isCall = (webSessionMode === "voice_call" || webSessionMode === "video_call");
-  if ((isCall || webViewOnly || !webHostAllowsRemote) && ["tap", "swipe", "nav", "text"].includes(dcObj?.type)) return;
-  _origSendCtrl(dcObj, fsType, fsPayload);
 };
+
+// 遠隔操作バー（ナビ・音量・点灯・文字）
+document.querySelectorAll(".nav-btn").forEach((b) => {
+  b.onclick = () => { sendRtcControl({ type: "nav", action: b.dataset.key }, "remote_nav", { action: b.dataset.key }); showToast(`操作送信: ${b.textContent}`); };
+});
+$("webRemoteVolDownBtn").onclick = () => {
+  sendRtcControl({ type: "vol_adjust", stream: "media", dir: "down" }, "adjust_volume", { stream: "media", dir: "down" });
+  showToast("🔉 音量- を送信しました");
+};
+$("webRemoteVolUpBtn").onclick = () => {
+  sendRtcControl({ type: "vol_adjust", stream: "media", dir: "up" }, "adjust_volume", { stream: "media", dir: "up" });
+  showToast("🔊 音量+ を送信しました");
+};
+$("webNavWake").onclick = () => { sendRtcControl({ type: "wake" }, "wake_screen", {}); showToast("画面点灯コマンド送信"); };
+$("remoteTextBtn").onclick = () => {
+  const text = $("remoteTextInput").value;
+  if (!text) return;
+  sendRtcControl({ type: "text", text }, "remote_text", { text });
+  $("remoteTextInput").value = "";
+  showToast("文字を送信しました");
+};
+
+// 画面タッチ＆スワイプ
+const rv = $("remoteVideo");
+let vd = null;
+function getVidRatio(ev) {
+  const r = rv.getBoundingClientRect();
+  const vw = rv.videoWidth || r.width, vh = rv.videoHeight || r.height;
+  const va = vw / vh, ba = r.width / r.height;
+  let dw, dh, lx, ty;
+  if (va > ba) { dw = r.width; dh = r.width / va; lx = 0; ty = (r.height - dh) / 2; }
+  else { dh = r.height; dw = r.height * va; ty = 0; lx = (r.width - dw) / 2; }
+  return {
+    x: Math.max(0, Math.min(1, (ev.clientX - r.left - lx) / dw)),
+    y: Math.max(0, Math.min(1, (ev.clientY - r.top - ty) / dh)),
+    cx: ev.clientX, cy: ev.clientY, t: Date.now()
+  };
+}
+rv.addEventListener("pointerdown", (e) => { vd = getVidRatio(e); });
+rv.addEventListener("pointerup", (e) => {
+  if (!vd) return;
+  const vu = getVidRatio(e);
+  if (Math.hypot(vu.cx - vd.cx, vu.cy - vd.cy) < 14) {
+    sendRtcControl({ type: "tap", x: vu.x, y: vu.y }, "remote_tap", { x: vu.x, y: vu.y });
+  } else {
+    const dur = Math.min(900, Math.max(80, vu.t - vd.t));
+    sendRtcControl({ type: "swipe", x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur }, "remote_swipe", { x1: vd.x, y1: vd.y, x2: vu.x, y2: vu.y, duration: dur });
+  }
+  vd = null;
+});
+
+// ===== ダッシュボード音量・通知・アプリ・その他 =====
+const lockVol = () => { volLockUntil = Date.now() + 2500; };
+$("volMediaRange").oninput = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; };
+$("volMediaRange").onchange = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
+$("volRingRange").oninput = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; };
+$("volRingRange").onchange = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; sendCommand("set_volume", { stream: "ring", level: Number(e.target.value) }); };
+const stepVol = (stream, delta, rEl, vEl) => {
+  lockVol();
+  const cur = Number(rEl.value || 0), mx = Number(rEl.max || 15);
+  const next = delta === "mute" ? 0 : Math.max(0, Math.min(mx, cur + delta));
+  rEl.value = next; vEl.textContent = next;
+  sendCommand("set_volume", { stream, level: next });
+};
+$("volMediaDownBtn").onclick = () => stepVol("media", -1, $("volMediaRange"), $("volMediaVal"));
+$("volMediaUpBtn").onclick = () => stepVol("media", +1, $("volMediaRange"), $("volMediaVal"));
+$("volMediaMuteBtn").onclick = () => stepVol("media", "mute", $("volMediaRange"), $("volMediaVal"));
+$("volRingDownBtn").onclick = () => stepVol("ring", -1, $("volRingRange"), $("volRingVal"));
+$("volRingUpBtn").onclick = () => stepVol("ring", +1, $("volRingRange"), $("volRingVal"));
+
+$("refreshBtn").onclick = () => sendCommand("refresh_status");
+$("findStartBtn").onclick = () => sendCommand("find_device_start");
+$("findStopBtn").onclick = () => sendCommand("find_device_stop");
+$("sendToastBtn").onclick = () => { sendCommand("toast_vibrate", { text: $("toastMsgInput").value.trim() || "LinkerDroid!" }); $("toastMsgInput").value = ""; };
+$("openUrlBtn").onclick = () => { const u = $("remoteUrlInput").value.trim(); if (u) { sendCommand("open_url", { url: u }); $("remoteUrlInput").value = ""; } };
+$("mediaPrevBtn").onclick = () => sendCommand("media_control", { action: "prev" });
+$("mediaPlayBtn").onclick = () => sendCommand("media_control", { action: "play_pause" });
+$("mediaNextBtn").onclick = () => sendCommand("media_control", { action: "next" });
+$("camSnapBtn").onclick = () => sendCommand("camera_snap", { facing: $("camFacingSelect").value, flash: $("camFlashCheck").checked });
+$("ttsSendBtn").onclick = () => { const t = $("ttsInput").value.trim(); if (t) { sendCommand("speak_text", { text: t }); $("ttsInput").value = ""; } };
+$("recStartBtn").onclick = () => sendCommand("record_audio", { seconds: Number($("recSecSelect").value) || 5 });
+$("syncAppsBtn").onclick = () => sendCommand("sync_apps");
+
+$("clearAccessLogsBtn").onclick = async () => {
+  const d = getActiveDevice();
+  if (!d || !currentUser || !confirm("この端末のアクセス履歴をすべて消去しますか？")) return;
+  const s = await getDocs(collection(db, "users", currentUser.uid, "devices", d.id, "access_logs"));
+  for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
+  showToast("アクセス履歴を消去しました");
+};
+
+function renderNotifs() {
+  const kw = $("notifSearchInput").value.trim().toLowerCase();
+  const bar = $("mutedAppsBar"); bar.innerHTML = "";
+  mutedPkgs.forEach((pkg) => {
+    const b = document.createElement("button"); b.className = "sm"; b.textContent = `🔇 ${pkg} ×`;
+    b.onclick = () => { mutedPkgs.delete(pkg); localStorage.setItem("ld_muted_pkgs", JSON.stringify([...mutedPkgs])); renderNotifs(); };
+    bar.appendChild(b);
+  });
+  const list = $("notifList"); list.innerHTML = "";
+  allNotifs.filter((n) => !mutedPkgs.has(n.packageName) && (!kw || `${n.appName} ${n.title} ${n.text}`.toLowerCase().includes(kw)))
+    .forEach((n) => {
+      const div = document.createElement("div"); div.className = "item";
+      const time = n.createdAt?.toDate ? n.createdAt.toDate().toLocaleString("ja-JP") : "";
+      div.innerHTML = `<div class="item-meta"><span><strong>${escapeHtml(n.appName)}</strong> (${escapeHtml(n.deviceName)})</span><span>${time}</span></div><div style="font-weight:700">${escapeHtml(n.title)}</div><div class="muted">${escapeHtml(n.text)}</div><div class="row mt"><button class="sm mute-btn">🔇 ミュート</button></div>`;
+      div.querySelector(".mute-btn").onclick = () => { if (n.packageName) { mutedPkgs.add(n.packageName); localStorage.setItem("ld_muted_pkgs", JSON.stringify([...mutedPkgs])); renderNotifs(); } };
+      list.appendChild(div);
+    });
+}
+$("notifSearchInput").oninput = renderNotifs;
+$("enableBrowserNotifBtn").onclick = async () => { const p = await Notification.requestPermission(); showToast(p === "granted" ? "ONにしました" : "拒否されました"); };
+$("clearNotifBtn").onclick = async () => { if (!confirm("通知履歴を削除しますか？")) return; const s = await getDocs(collection(db, "users", currentUser.uid, "notifications")); for (const d of s.docs) await deleteDoc(d.ref); };
+$("saveBatAlertBtn").onclick = async () => { await setDoc(doc(db, "users", currentUser.uid, "settings", "alerts"), { batLow: Number($("batLowInput").value) || 20, batHigh: Number($("batHighInput").value) || 80 }, { merge: true }); showToast("保存しました"); };
+
+function renderApps() {
+  const kw = $("appSearchInput").value.trim().toLowerCase();
+  const list = $("appList"); list.innerHTML = "";
+  const d = getActiveDevice();
+  const filtered = allApps.filter((a) => !kw || `${a.name} ${a.pkg}`.toLowerCase().includes(kw));
+  if (!filtered.length) { list.innerHTML = `<div class="muted">「🔄 一覧を取得」を押してください。</div>`; return; }
+  filtered.forEach((a) => {
+    const div = document.createElement("div"); div.className = "item";
+    const apkUrl = d?.localIp ? `http://${d.localIp}:${d.serverPort || 8080}/api/apk?pkg=${encodeURIComponent(a.pkg)}&token=${encodeURIComponent(d.serverToken || "")}` : "";
+    div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${escapeHtml(a.name)}</strong> <span class="badge">v${escapeHtml(a.ver)}</span><div class="muted">${escapeHtml(a.pkg)} (${a.sizeMb} MB)</div></div>${apkUrl ? `<a href="${apkUrl}" target="_blank"><button class="sm primary">⬇ APK</button></a>` : ""}</div>`;
+    list.appendChild(div);
+  });
+}
+$("appSearchInput").oninput = renderApps;
+
+$("clipSendBtn").onclick = async () => { const t = $("clipInput").value; if (!t.trim()) return; await addDoc(collection(db, "users", currentUser.uid, "clipboard"), { text: t, source: "Web", createdAt: serverTimestamp() }); if (getActiveDevice()) sendCommand("set_clipboard", { text: t }, true); $("clipInput").value = ""; };
+$("clipReadBrowserBtn").onclick = async () => { try { $("clipInput").value = await navigator.clipboard.readText(); } catch {} };
+$("tlSendBtn").onclick = async () => { const t = $("tlInput").value.trim(); if (!t) return; await addDoc(collection(db, "users", currentUser.uid, "timeline"), { text: t, sender: "Web", createdAt: serverTimestamp() }); $("tlInput").value = ""; };
+async function uploadSmallFile(inp) {
+  const f = inp.files?.[0]; if (!f) return;
+  if (f.size > 520 * 1024) return showToast("500KB超はLANファイルサーバーを使ってください");
+  const r = new FileReader(); r.onload = async () => { await addDoc(collection(db, "users", currentUser.uid, "timeline"), { text: "", fileName: f.name, fileType: f.type, fileData: r.result, sender: "Web", createdAt: serverTimestamp() }); inp.value = ""; showToast("送信しました"); };
+  r.readAsDataURL(f);
+}
+$("tlFileBtn").onclick = () => uploadSmallFile($("tlFileInput"));
+$("quickFileSendBtn").onclick = () => uploadSmallFile($("quickFileInput"));
+
+async function checkLatestRelease() {
+  try {
+    const res = await fetch(REPO_API); const data = await res.json();
+    const apk = (data.assets || []).find((a) => a.name.endsWith(".apk"));
+    $("releaseInfo").textContent = `最新リリース: ${data.tag_name}`;
+    if (apk) $("downloadApkBtn").href = apk.browser_download_url;
+  } catch { $("releaseInfo").textContent = "取得待ち"; }
+}
+$("checkReleaseBtn").onclick = checkLatestRelease;
+
+$("resetDataBtn").onclick = async () => {
+  if ($("resetConfirmInput").value.trim() !== "RESET" || !confirm("削除しますか？")) return;
+  for (const c of ["clipboard", "timeline", "notifications", "camera_snaps", "devices"]) {
+    const s = await getDocs(collection(db, "users", currentUser.uid, c));
+    for (const d of s.docs) await deleteDoc(d.ref);
+  }
+  $("resetConfirmInput").value = ""; showToast("リセットしました");
+};
+
+window.addEventListener("beforeunload", () => stopRtcSession(true));
 refreshWebCallUi();
-
-// ===== v1.5.1 Web音量操作強化（スライダー干渉防止＆+/-ボタン） =====
-(function setupVolumeControlsV151() {
-  const lockVol = () => { window.__volLockUntil = Date.now() + 2500; };
-  const mr = $("volMediaRange"), rr = $("volRingRange");
-  if (mr) {
-    mr.oninput = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; };
-    mr.onchange = (e) => { lockVol(); $("volMediaVal").textContent = e.target.value; sendCommand("set_volume", { stream: "media", level: Number(e.target.value) }); };
-  }
-  if (rr) {
-    rr.oninput = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; };
-    rr.onchange = (e) => { lockVol(); $("volRingVal").textContent = e.target.value; sendCommand("set_volume", { stream: "ring", level: Number(e.target.value) }); };
-  }
-  const stepSend = (stream, delta, rangeEl, valEl) => {
-    lockVol();
-    if (rangeEl) {
-      const cur = Number(rangeEl.value || 0), mx = Number(rangeEl.max || 15);
-      const next = delta === "mute" ? 0 : Math.max(0, Math.min(mx, cur + delta));
-      rangeEl.value = next;
-      if (valEl) valEl.textContent = next;
-      sendCommand("set_volume", { stream, level: next });
-    } else {
-      sendCommand("adjust_volume", { stream, dir: delta === "mute" ? "mute" : (delta > 0 ? "up" : "down") });
-    }
-  };
-  if ($("volMediaDownBtn")) $("volMediaDownBtn").onclick = () => stepSend("media", -1, mr, $("volMediaVal"));
-  if ($("volMediaUpBtn")) $("volMediaUpBtn").onclick = () => stepSend("media", +1, mr, $("volMediaVal"));
-  if ($("volMediaMuteBtn")) $("volMediaMuteBtn").onclick = () => stepSend("media", "mute", mr, $("volMediaVal"));
-  if ($("volRingDownBtn")) $("volRingDownBtn").onclick = () => stepSend("ring", -1, rr, $("volRingVal"));
-  if ($("volRingUpBtn")) $("volRingUpBtn").onclick = () => stepSend("ring", +1, rr, $("volRingVal"));
-})();
-
-// ===== v1.5.1 遠隔操作画面の音量ボタン修正 =====
-(function bindRemoteTabVolumeButtons() {
-  const sendRemoteVol = (dir, label) => {
-    const d = typeof getSelectedDevice === "function" ? getSelectedDevice() : null;
-    if (!d) return showToast("端末を選択してください");
-    if (typeof sendWebRtcControl === "function") {
-      sendWebRtcControl(
-        { type: "vol_adjust", stream: "media", dir },
-        "adjust_volume",
-        { stream: "media", dir }
-      );
-    } else if (typeof sendCommand === "function") {
-      sendCommand("adjust_volume", { stream: "media", dir }, true);
-    }
-    showToast(label + " を送信しました");
-  };
-  const downBtn = $("webVolDown");
-  const upBtn = $("webVolUp");
-  if (downBtn) downBtn.onclick = () => sendRemoteVol("down", "🔉 音量-");
-  if (upBtn) upBtn.onclick = () => sendRemoteVol("up", "🔊 音量+");
-})();

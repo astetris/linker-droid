@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.5.1 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.6.0 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -42,11 +42,14 @@
       background: var(--bg-soft); color: var(--text); font-size: 0.93rem; outline: none;
     }
     button {
-      cursor: pointer; border-radius: 12px; padding: 10px 14px; font-weight: 700; font-size: 0.88rem;
+      cursor: pointer; border-radius: 12px; padding: 10px 14px; font-weight: 700; font-size: 0.86rem;
       background: var(--bg-soft); color: var(--text); border: 1px solid var(--border);
     }
     button.primary { background: linear-gradient(135deg, var(--accent), var(--accent-2)); color: #06101f; border: none; }
     button.danger { background: var(--danger); color: #fff; border: none; }
+    button.success { background: var(--success); color: #042014; border: none; }
+    button.warn { background: var(--warn); color: #1f1202; border: none; }
+    button.purple { background: #a855f7; color: #fff; border: none; }
     button.sm { padding: 7px 11px; font-size: 0.8rem; border-radius: 9px; }
     header {
       position: sticky; top: 0; z-index: 20; background: var(--bg-card); border-bottom: 1px solid var(--border);
@@ -59,9 +62,17 @@
       border-bottom: 1px solid var(--border); padding: 10px 16px; font-size: 0.88rem; display: flex; align-items: center; gap: 8px;
     }
     .container { max-width: 1140px; margin: 0 auto; padding: 16px; }
-    .device-strip { display: flex; gap: 10px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 14px; }
-    .device-chip { min-width: 220px; background: var(--bg-card); border: 2px solid var(--border); border-radius: 16px; padding: 12px 14px; cursor: pointer; flex-shrink: 0; }
-    .device-chip.active { border-color: var(--accent); box-shadow: var(--shadow); }
+    .gate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-top: 14px; }
+    .device-card {
+      background: var(--bg-soft); border: 2px solid var(--border); border-radius: 16px; padding: 16px;
+      cursor: pointer; transition: transform 0.15s, border-color 0.15s;
+    }
+    .device-card:hover { border-color: var(--accent); transform: translateY(-2px); }
+    .active-bar {
+      background: var(--bg-card); border: 1px solid var(--accent); border-radius: 16px;
+      padding: 12px 16px; margin-bottom: 14px; display: flex; flex-wrap: wrap;
+      align-items: center; justify-content: space-between; gap: 10px; box-shadow: var(--shadow);
+    }
     .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: #64748b; }
     .dot.online { background: var(--success); box-shadow: 0 0 8px var(--success); }
     .tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 14px; }
@@ -76,7 +87,7 @@
     .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .mt { margin-top: 10px; }
     .muted { color: var(--muted); font-size: 0.84rem; }
-    .list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; max-height: 500px; overflow-y: auto; }
+    .list { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; max-height: 480px; overflow-y: auto; }
     .item { background: var(--bg-soft); border: 1px solid var(--border); border-radius: 12px; padding: 11px 13px; word-break: break-word; }
     .item-meta { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin-bottom: 5px; }
     .cam-preview { width: 100%; max-height: 360px; object-fit: contain; border-radius: 12px; background: #000; display: block; margin-top: 10px; }
@@ -84,15 +95,23 @@
     .badge { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 0.72rem; background: var(--bg-card); border: 1px solid var(--border); }
     .screen-stage {
       background: #020617; border: 2px solid var(--border); border-radius: 16px;
-      display: flex; justify-content: center; align-items: center; min-height: 340px; padding: 8px; overflow: hidden; position: relative;
+      display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; overflow: hidden; position: relative;
     }
-    #remoteVideo {
-      max-width: 100%; max-height: 70vh; border-radius: 10px; cursor: crosshair;
-      touch-action: none; user-select: none; background: #000;
+    #remoteVideo, #liveCamVideo {
+      max-width: 100%; max-height: 70vh; border-radius: 10px; background: #000;
     }
+    #remoteVideo { cursor: crosshair; touch-action: none; user-select: none; }
     .hud-pill {
       display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
       background: var(--bg-soft); border: 1px solid var(--border); color: var(--accent);
+    }
+    .modal-bg {
+      position: fixed; inset: 0; background: rgba(2,6,23,0.8); z-index: 60;
+      display: flex; align-items: center; justify-content: center; padding: 16px;
+    }
+    .modal-box {
+      width: 100%; max-width: 440px; max-height: 90vh; overflow-y: auto;
+      background: var(--bg-card); border: 1px solid var(--accent); border-radius: 20px; padding: 22px; box-shadow: var(--shadow);
     }
     #toast {
       position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -112,7 +131,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.5.1</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.6.0</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -129,13 +148,54 @@
   </div>
 </div>
 
-<!-- メイン画面 -->
+<!-- アクセスパスワード入力モーダル -->
+<div id="passModal" class="modal-bg hidden">
+  <div class="modal-box">
+    <h3 id="passModalTitle" style="margin:0 0 8px">🔒 パスワード認証</h3>
+    <p id="passModalDesc" class="muted">この端末はパスワード保護されています。設定したパスワードを入力してください。</p>
+    <input id="passModalInput" type="password" placeholder="アクセスパスワードを入力" class="mt" />
+    <p id="passModalErr" class="muted mt" style="color:var(--danger)"></p>
+    <div class="row mt" style="justify-content:flex-end">
+      <button id="passModalCancel">キャンセル</button>
+      <button id="passModalOk" class="primary">🔓 アクセスする</button>
+    </div>
+  </div>
+</div>
+
+<!-- 管理者認証＆パネルモーダル（パスワードで開閉） -->
+<div id="adminModal" class="modal-bg hidden">
+  <div class="modal-box">
+    <div class="row" style="justify-content:space-between;margin-bottom:10px">
+      <h3 style="margin:0">🛡️ 管理者パネル</h3>
+      <button id="adminCloseBtn" class="sm">✕ 閉じる</button>
+    </div>
+    <div id="adminAuthBox">
+      <p class="muted">管理者パスワードを入力してください。（初期値: admin1246）</p>
+      <input id="adminPassInput" type="password" placeholder="管理者パスワード" />
+      <p id="adminAuthErr" class="muted mt" style="color:var(--danger)"></p>
+      <button id="adminUnlockBtn" class="primary mt" style="width:100%">🔓 管理者パネルを開く</button>
+    </div>
+    <div id="adminBodyBox" class="hidden">
+      <label>📢 全端末向けお知らせバナー</label>
+      <input id="adminNoticeInput" type="text" placeholder="お知らせ（空欄で非表示）" />
+      <label>📦 推奨バージョン</label>
+      <input id="adminVersionInput" type="text" placeholder="1.6.0" />
+      <label>🔑 管理者パスワード変更（空欄で変更なし）</label>
+      <input id="adminNewPassInput" type="password" placeholder="新しい管理者パスワード" />
+      <button id="adminSaveBtn" class="primary mt" style="width:100%">💾 設定を保存</button>
+      <h4 style="margin:16px 0 6px">📱 登録端末一覧</h4>
+      <div id="adminDeviceList" class="list" style="max-height:220px"></div>
+    </div>
+  </div>
+</div>
+
+<!-- メインアプリ画面 -->
 <div id="appView" class="hidden">
   <header>
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.5.1</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.6.0</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -145,7 +205,7 @@
         <option value="light">☀️ ライト</option>
         <option value="cyber">⚡ サイバー</option>
       </select>
-      <button id="refreshBtn" class="sm">🔄 同期</button>
+      <button id="openAdminBtn" class="sm" style="background:#4c1d95;color:#fff;border:none">🛡️ 管理者</button>
       <button id="logoutTopBtn" class="sm">ログアウト</button>
     </div>
   </header>
@@ -153,327 +213,348 @@
   <div id="announceBanner" class="banner hidden"><span>📢</span><span id="announceText"></span></div>
 
   <div class="container">
-    <div id="deviceStrip" class="device-strip"></div>
-
-    <div class="tabs">
-      <button class="tab-btn active" data-tab="dashboard">📊 ダッシュボード</button>
-      <button class="tab-btn" data-tab="remote">🖥️ 画面共有・遠隔操作</button>
-      <button class="tab-btn" data-tab="notify">🔔 通知</button>
-      <button class="tab-btn" data-tab="camera">📷 カメラ・音声</button>
-      <button class="tab-btn" data-tab="files">📁 ファイル転送</button>
-      <button class="tab-btn" data-tab="apps">📦 アプリ管理</button>
-      <button class="tab-btn" data-tab="clipboard">📋 クリップボード</button>
-      <button class="tab-btn" data-tab="timeline">💬 タイムライン</button>
-      <button class="tab-btn" data-tab="settings">⚙️ 設定</button>
-      <button id="adminTabBtn" class="tab-btn hidden" data-tab="admin">🛡️ 管理者</button>
-    </div>
-
-    <!-- 1. ダッシュボード -->
-    <section id="tab-dashboard" class="tab-panel">
-      <div id="noDeviceNotice" class="card hidden">
-        <h3>📱 端末を接続してください</h3>
-        <p class="muted">Android版「リンカードロイド v1.5.1」をインストールし、同じアカウントでログインして「常駐ON」にすると表示されます。</p>
+    <!-- ステップ1：アクセスする機種を選択するゲート画面 -->
+    <div id="deviceGateCard" class="card">
+      <div class="row" style="justify-content:space-between">
+        <div>
+          <h3 style="margin:0">📱 アクセスする機種を選択してください</h3>
+          <p class="muted" style="margin:4px 0 0">機種を選ぶと（パスワード保護ONの端末は認証後に）すべての機能が表示されます。</p>
+        </div>
         <a href="https://github.com/astetris/linker-droid/releases/latest" target="_blank">
-          <button class="primary mt">📦 最新APKをダウンロード</button>
+          <button class="sm primary">📦 最新APK</button>
         </a>
       </div>
+      <div id="deviceGateList" class="gate-grid"></div>
+      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.6.0」で同じアカウントにログインし「常駐ON」にしてください。</p>
+    </div>
 
-      <div id="dashboardContent" class="grid hidden">
-        <div class="card">
-          <h3>🔋 デバイス状態</h3>
-          <div class="stat-row"><span>バッテリー</span><strong id="stBattery">--%</strong></div>
-          <div class="bar"><div id="barBattery" style="width:0%"></div></div>
-          <div class="stat-row"><span>温度 / 状態</span><span id="stTemp">--°C</span></div>
-          <div class="stat-row mt"><span>ストレージ空き</span><strong id="stStorage">--</strong></div>
-          <div class="bar"><div id="barStorage" style="width:0%"></div></div>
-          <div class="stat-row mt"><span>RAM使用量</span><strong id="stRam">--</strong></div>
-          <div class="bar"><div id="barRam" style="width:0%"></div></div>
-          <div class="stat-row mt"><span>Wi-Fi / IP</span><span id="stNet">--</span></div>
-          <div class="stat-row"><span>画面共有 / 遠隔操作</span><span id="stRemoteCaps">--</span></div>
-          <div id="stPermGrid" class="item mt" style="font-size:0.8rem;line-height:1.65">許可状況を読み込み中...</div>
+    <!-- ステップ2：機種選択＆認証後に展開される全機能ワークスペース -->
+    <div id="workspaceView" class="hidden">
+      <div class="active-bar">
+        <div>
+          <strong id="activeDeviceTitle" style="font-size:1.05rem">--</strong>
+          <div id="activeDeviceSub" class="muted">--</div>
         </div>
-
-        <div class="card">
-          <h3>🚨 端末を探す・合図・URL</h3>
-          <div class="row">
-            <button id="findStartBtn" class="danger" style="flex:1">🔊 鳴らす＋ライト点滅</button>
-            <button id="findStopBtn" style="flex:1">⏹ 停止</button>
-          </div>
-          <label class="mt">リモートトースト＆バイブ</label>
-          <div class="row">
-            <input id="toastMsgInput" type="text" placeholder="スマホ画面に出すメッセージ" style="flex:1" />
-            <button id="sendToastBtn" class="primary">送信</button>
-          </div>
-          <label class="mt">リモートURLオープン</label>
-          <div class="row">
-            <input id="remoteUrlInput" type="url" placeholder="https://..." style="flex:1" />
-            <button id="openUrlBtn" class="primary">開く</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <h3>🎵 音量＆メディア操作</h3>
-          <div class="row mt" style="justify-content:center">
-            <button id="mediaPrevBtn">⏮ 前</button>
-            <button id="mediaPlayBtn" class="primary">⏯ 再生 / 停止</button>
-            <button id="mediaNextBtn">⏭ 次</button>
-          </div>
-          <label class="mt">メディア音量 (<span id="volMediaVal">0</span>)</label>
-          <div class="row">
-            <button id="volMediaDownBtn" class="sm">🔉 -</button>
-            <input id="volMediaRange" type="range" min="0" max="15" value="5" style="flex:1" />
-            <button id="volMediaUpBtn" class="sm">🔊 +</button>
-            <button id="volMediaMuteBtn" class="sm">🔇 0</button>
-          </div>
-          <label class="mt">着信音量 (<span id="volRingVal">0</span>)</label>
-          <div class="row">
-            <button id="volRingDownBtn" class="sm">🔕 -</button>
-            <input id="volRingRange" type="range" min="0" max="7" value="3" style="flex:1" />
-            <button id="volRingUpBtn" class="sm">🔔 +</button>
-          </div>
-          <p id="volErrorText" class="muted mt" style="color:var(--danger)"></p>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. WebRTC 画面共有＆遠隔操作 -->
-    <section id="tab-remote" class="tab-panel hidden">
-      <div class="card">
-        <div class="row" style="justify-content:space-between;margin-bottom:10px">
-          <h3 style="margin:0">🖥️ WebRTC 画面共有＆超低遅延遠隔操作</h3>
-          <span id="rtcHud" class="hud-pill">⚪ 未接続</span>
-        </div>
-
-        <div class="item">
-          <div class="muted" style="margin-bottom:6px">🎬 接続前に配信品質を選択（固まりにくいDiscord方式）</div>
-          <div class="row" style="margin-bottom:8px">
-            <button class="sm web-pre" data-p="smooth" data-r="720" data-f="60">⚡ スムーズ(720p60)</button>
-            <button class="sm web-pre" data-p="quality" data-r="1080" data-f="30">💎 文字くっきり(1080p30)</button>
-            <button class="sm web-pre" data-p="smooth" data-r="1440" data-f="120">🚀 限界Wi-Fi(原寸120)</button>
-            <button class="sm web-pre" data-p="smooth" data-r="540" data-f="30">🍃 軽量(540p30)</button>
-          </div>
-          <div class="row">
-            <select id="rtcPriority" style="width:auto">
-              <option value="smooth">⚡ 動き・速さ優先（固まりにくい）</option>
-              <option value="quality">💎 画質・文字優先（クッキリ）</option>
-            </select>
-            <select id="rtcRes" style="width:auto">
-              <option value="540">540p</option>
-              <option value="720" selected>720p</option>
-              <option value="1080">1080p</option>
-              <option value="1440">原寸</option>
-            </select>
-            <select id="rtcFps" style="width:auto">
-              <option value="30">30 fps</option>
-              <option value="60" selected>60 fps</option>
-              <option value="120">120 fps</option>
-            </select>
-            <select id="rtcViewOnly" style="width:auto">
-              <option value="control">🎮 遠隔操作あり</option>
-              <option value="view">👀 見るだけ（共有のみ）</option>
-            </select>
-            <button id="webBgmToggle" class="sm">🔊 BGM:ON</button>
-            <button id="webMicToggle" class="sm">🎤 マイク:OFF</button>
-            <button id="webCamToggle" class="sm">📷 カメラ:OFF</button>
-            <button id="webVoiceCallBtn" style="background:var(--success);color:#042014;border:none">📞 音声通話</button>
-            <button id="webVideoCallBtn" style="background:#a855f7;color:#fff;border:none">📹 ビデオ通話</button>
-            <button id="webRtcStartBtn" class="primary">🖥️ 画面共有に接続</button>
-            <button id="webFullscreenBtn" class="sm">⛶ 全画面</button>
-            <button id="webRtcStopBtn" class="danger">⏹ 切断</button>
-          </div>
-        </div>
-
-        <p id="rtcHint" class="muted mt">※操作されるスマホで「🖥️ 画面共有ON」と「👆 遠隔操作（ユーザー補助）」を許可して接続を押してください。画面をクリック＝タップ、ドラッグ＝スワイプできます。</p>
-
-        <div id="webScreenStage" class="screen-stage mt">
-          <video id="remoteVideo" class="hidden" autoplay playsinline muted></video>
-          <video id="hostCamVideo" class="hidden" autoplay playsinline muted style="position:absolute;top:12px;right:12px;width:128px;max-height:180px;border-radius:12px;border:2px solid var(--accent);background:#000;object-fit:cover;z-index:5"></video>
-          <audio id="remoteVoiceAudio" autoplay></audio>
-          <div id="videoPlaceholder" class="muted">「🚀 WebRTC 接続」を押すとリアルタイム動画がここに映ります</div>
-        </div>
-
-        <div id="webRemoteControlArea">
-        <div class="row mt" style="justify-content:center">
-          <button class="nav-btn" data-key="back">◀ 戻る</button>
-          <button class="nav-btn primary" data-key="home">⬤ ホーム</button>
-          <button class="nav-btn" data-key="recents">▢ 履歴</button>
-          <button class="nav-btn" data-key="notifications">🔔 通知欄</button>
-          <button id="webVolDown">🔉 音量-</button>
-            <button id="webVolUp">🔊 音量+</button>
-            <button id="webNavWake">💡 点灯</button>
-          <button class="nav-btn" data-key="lock">🔒 ロック</button>
-        </div>
-
-        <div class="row mt">
-          <input id="remoteTextInput" type="text" placeholder="相手の入力欄へ文字を送信..." style="flex:1" />
-          <button id="remoteTextBtn" class="primary">⌨️ 入力送信</button>
-        </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 3. 通知 -->
-    <section id="tab-notify" class="tab-panel hidden">
-      <div class="grid">
-        <div class="card">
-          <h3>🔔 通知ミラーリング</h3>
-          <div class="row">
-            <input id="notifSearchInput" type="text" placeholder="アプリ名や本文で絞り込み..." style="flex:1" />
-            <button id="enableBrowserNotifBtn" class="sm">ブラウザ通知ON</button>
-            <button id="clearNotifBtn" class="sm danger">履歴クリア</button>
-          </div>
-          <div id="mutedAppsBar" class="row mt"></div>
-          <div id="notifList" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>⚡ バッテリーアラート設定</h3>
-          <label>低下アラート（%以下）</label>
-          <input id="batLowInput" type="number" min="5" max="50" value="20" />
-          <label>充電完了アラート（%以上）</label>
-          <input id="batHighInput" type="number" min="60" max="100" value="80" />
-          <button id="saveBatAlertBtn" class="primary mt" style="width:100%">閾値を保存</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. カメラ・音声 -->
-    <section id="tab-camera" class="tab-panel hidden">
-      <div class="grid">
-        <div class="card">
-          <h3>📷 リモートカメラ</h3>
-          <div class="row">
-            <select id="camFacingSelect" style="flex:1">
-              <option value="back">背面カメラ</option>
-              <option value="front">前面カメラ</option>
-            </select>
-            <label style="margin:0;display:flex;align-items:center;gap:4px">
-              <input id="camFlashCheck" type="checkbox" /> ライトON
-            </label>
-          </div>
-          <div class="row mt">
-            <button id="camSnapBtn" class="primary" style="flex:1">📸 遠隔撮影</button>
-            <button id="camLiveBtn" style="flex:1">🎥 LANライブ</button>
-          </div>
-          <p id="camStatusText" class="muted mt"></p>
-          <img id="camLiveImg" class="cam-preview hidden" alt="Camera" />
-          <div id="camSnapList" class="list"></div>
-        </div>
-        <div class="card">
-          <h3>🗣️ 読み上げ（TTS）＆ 🎙️ 周囲録音</h3>
-          <textarea id="ttsInput" rows="3" placeholder="スマホにしゃべらせたい言葉..."></textarea>
-          <button id="ttsSendBtn" class="primary mt" style="width:100%">🔊 スマホで読み上げる</button>
-          <div class="row mt" style="margin-top:18px">
-            <select id="recSecSelect" style="flex:1">
-              <option value="5">5秒録音</option><option value="10">10秒録音</option><option value="20">20秒録音</option>
-            </select>
-            <button id="recStartBtn" class="danger" style="flex:1">⏺ 録音開始</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 5. ファイル転送 -->
-    <section id="tab-files" class="tab-panel hidden">
-      <div class="grid">
-        <div class="card">
-          <h3>🚀 爆速LANファイルマネージャー</h3>
-          <div class="item mt"><div id="lanUrlText" style="font-weight:700;word-break:break-all">端末未選択</div></div>
-          <div class="row mt">
-            <button id="openLanBtn" class="primary" style="flex:1">📂 開く</button>
-            <button id="copyLanBtn">コピー</button>
-          </div>
-        </div>
-        <div class="card">
-          <h3>☁️ 外出先クイック送信（500KB以下）</h3>
-          <input id="quickFileInput" type="file" class="mt" />
-          <button id="quickFileSendBtn" class="primary mt" style="width:100%">タイムラインへ送信</button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 6. アプリ管理 -->
-    <section id="tab-apps" class="tab-panel hidden">
-      <div class="card">
-        <h3>📦 インストール済みアプリ＆APK抽出</h3>
         <div class="row">
-          <input id="appSearchInput" type="text" placeholder="検索..." style="flex:1" />
-          <button id="syncAppsBtn" class="primary">🔄 一覧を取得</button>
+          <button id="refreshBtn" class="sm">🔄 同期</button>
+          <button id="switchDeviceBtn" class="sm danger">🔒 機種選択に戻る</button>
         </div>
-        <div id="appList" class="list"></div>
       </div>
-    </section>
 
-    <!-- 7. クリップボード -->
-    <section id="tab-clipboard" class="tab-panel hidden">
-      <div class="card">
-        <h3>📋 クリップボード双方向同期</h3>
-        <textarea id="clipInput" rows="3" placeholder="テキスト..."></textarea>
-        <div class="row mt">
-          <button id="clipSendBtn" class="primary">📤 送信＆保存</button>
-          <button id="clipReadBrowserBtn">📋 貼付</button>
-        </div>
-        <div id="clipList" class="list"></div>
+      <div class="tabs">
+        <button class="tab-btn active" data-tab="dashboard">📊 ダッシュボード</button>
+        <button class="tab-btn" data-tab="remote">🖥️ 画面・通話</button>
+        <button class="tab-btn" data-tab="camera">📷 ライブカメラ</button>
+        <button class="tab-btn" data-tab="history">📜 アクセス履歴</button>
+        <button class="tab-btn" data-tab="notify">🔔 通知</button>
+        <button class="tab-btn" data-tab="files">📁 ファイル</button>
+        <button class="tab-btn" data-tab="apps">📦 アプリ</button>
+        <button class="tab-btn" data-tab="clipboard">📋 クリップボード</button>
+        <button class="tab-btn" data-tab="timeline">💬 タイムライン</button>
+        <button class="tab-btn" data-tab="settings">⚙️ 設定</button>
       </div>
-    </section>
 
-    <!-- 8. タイムライン -->
-    <section id="tab-timeline" class="tab-panel hidden">
-      <div class="card">
-        <h3>💬 自分用タイムライン</h3>
-        <div class="row">
-          <input id="tlInput" type="text" placeholder="メモ・URL..." style="flex:1" />
-          <button id="tlSendBtn" class="primary">送信</button>
-        </div>
-        <div class="row mt">
-          <input id="tlFileInput" type="file" style="flex:1" />
-          <button id="tlFileBtn" class="sm">📎 ファイル添付</button>
-        </div>
-        <div id="tlList" class="list"></div>
-      </div>
-    </section>
+      <!-- 1. ダッシュボード -->
+      <section id="tab-dashboard" class="tab-panel">
+        <div class="grid">
+          <div class="card">
+            <h3>🔋 デバイス状態＆許可状況</h3>
+            <div class="stat-row"><span>バッテリー</span><strong id="stBattery">--%</strong></div>
+            <div class="bar"><div id="barBattery" style="width:0%"></div></div>
+            <div class="stat-row"><span>温度 / 状態</span><span id="stTemp">--°C</span></div>
+            <div class="stat-row mt"><span>ストレージ空き</span><strong id="stStorage">--</strong></div>
+            <div class="bar"><div id="barStorage" style="width:0%"></div></div>
+            <div class="stat-row mt"><span>RAM使用量</span><strong id="stRam">--</strong></div>
+            <div class="bar"><div id="barRam" style="width:0%"></div></div>
+            <div class="stat-row mt"><span>Wi-Fi / IP</span><span id="stNet">--</span></div>
+            <div id="stPermGrid" class="item mt" style="font-size:0.8rem;line-height:1.65">許可状況を読み込み中...</div>
+          </div>
 
-    <!-- 9. 設定 -->
-    <section id="tab-settings" class="tab-panel hidden">
-      <div class="grid">
-        <div class="card">
-          <h3>👤 アカウント</h3>
-          <p class="muted">メール：<strong id="settingsEmail"></strong></p>
-          <p class="muted">UID：<code id="settingsUid"></code></p>
-          <button id="switchAccountBtn" class="mt">🔄 ログアウト / 切替</button>
-        </div>
-        <div class="card">
-          <h3>📦 最新APK</h3>
-          <p id="releaseInfo" class="muted">確認中...</p>
-          <div class="row mt">
-            <button id="checkReleaseBtn" class="primary">再確認</button>
-            <a id="downloadApkBtn" href="https://github.com/astetris/linker-droid/releases/latest" target="_blank"><button>APKページ</button></a>
+          <div class="card">
+            <h3>🚨 端末を探す・合図・URL</h3>
+            <div class="row">
+              <button id="findStartBtn" class="danger" style="flex:1">🔊 鳴らす＋ライト点滅</button>
+              <button id="findStopBtn" style="flex:1">⏹ 停止</button>
+            </div>
+            <label class="mt">リモートトースト＆バイブ</label>
+            <div class="row">
+              <input id="toastMsgInput" type="text" placeholder="スマホ画面に出すメッセージ" style="flex:1" />
+              <button id="sendToastBtn" class="primary">送信</button>
+            </div>
+            <label class="mt">リモートURLオープン</label>
+            <div class="row">
+              <input id="remoteUrlInput" type="url" placeholder="https://..." style="flex:1" />
+              <button id="openUrlBtn" class="primary">開く</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>🎵 音量＆メディア操作</h3>
+            <div class="row mt" style="justify-content:center">
+              <button id="mediaPrevBtn">⏮ 前</button>
+              <button id="mediaPlayBtn" class="primary">⏯ 再生 / 停止</button>
+              <button id="mediaNextBtn">⏭ 次</button>
+            </div>
+            <label class="mt">メディア音量 (<span id="volMediaVal">0</span>)</label>
+            <div class="row">
+              <button id="volMediaDownBtn" class="sm">🔉 -</button>
+              <input id="volMediaRange" type="range" min="0" max="15" value="5" style="flex:1" />
+              <button id="volMediaUpBtn" class="sm">🔊 +</button>
+              <button id="volMediaMuteBtn" class="sm">🔇 0</button>
+            </div>
+            <label class="mt">着信音量 (<span id="volRingVal">0</span>)</label>
+            <div class="row">
+              <button id="volRingDownBtn" class="sm">🔕 -</button>
+              <input id="volRingRange" type="range" min="0" max="7" value="3" style="flex:1" />
+              <button id="volRingUpBtn" class="sm">🔔 +</button>
+            </div>
+            <p id="volErrorText" class="muted mt" style="color:var(--danger)"></p>
           </div>
         </div>
-        <div class="card">
-          <h3>⚠️ データリセット</h3>
-          <input id="resetConfirmInput" type="text" placeholder="RESET と入力" />
-          <button id="resetDataBtn" class="danger mt" style="width:100%">全データ削除</button>
-        </div>
-      </div>
-    </section>
+      </section>
 
-    <!-- 10. 管理者 -->
-    <section id="tab-admin" class="tab-panel hidden">
-      <div class="grid">
+      <!-- 2. 画面共有・遠隔操作・音声/ビデオ通話 -->
+      <section id="tab-remote" class="tab-panel hidden">
         <div class="card">
-          <h3>📢 お知らせ配信</h3>
-          <label>お知らせ</label><input id="adminNoticeInput" type="text" />
-          <label>推奨バージョン</label><input id="adminVersionInput" type="text" placeholder="1.3.1" />
-          <button id="adminSaveBtn" class="primary mt" style="width:100%">保存</button>
+          <div class="row" style="justify-content:space-between;margin-bottom:10px">
+            <h3 style="margin:0">🖥️ 画面共有・BGM・音声＆ビデオ通話</h3>
+            <span id="rtcHud" class="hud-pill">⚪ 未接続</span>
+          </div>
+
+          <div class="item">
+            <div class="row" style="margin-bottom:8px">
+              <button class="sm web-pre" data-p="smooth" data-r="720" data-f="60">⚡ スムーズ(720p60)</button>
+              <button class="sm web-pre" data-p="quality" data-r="1080" data-f="30">💎 文字くっきり(1080p30)</button>
+              <button class="sm web-pre" data-p="smooth" data-r="1440" data-f="120">🚀 限界Wi-Fi(原寸120)</button>
+              <button class="sm web-pre" data-p="smooth" data-r="540" data-f="30">🍃 軽量(540p30)</button>
+            </div>
+            <div class="row" style="margin-bottom:8px">
+              <select id="rtcViewOnly" style="width:auto">
+                <option value="control">🎮 遠隔操作あり</option>
+                <option value="view">👀 見るだけ（共有のみ）</option>
+              </select>
+              <select id="rtcPriority" style="width:auto">
+                <option value="smooth">⚡ 動き優先</option>
+                <option value="quality">💎 画質優先</option>
+              </select>
+              <select id="rtcRes" style="width:auto">
+                <option value="540">540p</option>
+                <option value="720" selected>720p</option>
+                <option value="1080">1080p</option>
+                <option value="1440">原寸</option>
+              </select>
+              <select id="rtcFps" style="width:auto">
+                <option value="30">30 fps</option>
+                <option value="60" selected>60 fps</option>
+                <option value="120">120 fps</option>
+              </select>
+            </div>
+            <div class="row">
+              <button id="webBgmToggle" class="sm">🔊 BGM:ON</button>
+              <button id="webMicToggle" class="sm">🎤 マイク:OFF</button>
+              <button id="webCamToggle" class="sm">📷 カメラ:OFF</button>
+              <button id="webCamFlipBtn" class="sm hidden">🔄 前後切替</button>
+              <button id="webVoiceCallBtn" class="success">📞 音声通話</button>
+              <button id="webVideoCallBtn" class="purple">📹 ビデオ通話</button>
+              <button id="webRtcStartBtn" class="primary">🖥️ 画面共有に接続</button>
+              <button id="webFullscreenBtn" class="sm">⛶ 全画面</button>
+              <button id="webRtcStopBtn" class="danger">⏹ 切断</button>
+            </div>
+          </div>
+
+          <div id="remoteStage" class="screen-stage mt">
+            <video id="remoteVideo" class="hidden" autoplay playsinline webkit-playsinline muted></video>
+            <video id="hostCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;top:10px;right:10px;width:118px;height:158px;border-radius:12px;border:2px solid var(--accent);background:#000;object-fit:cover;z-index:5"></video>
+            <video id="myCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;bottom:10px;right:10px;width:90px;height:120px;border-radius:10px;border:2px solid var(--success);background:#000;object-fit:cover;z-index:5"></video>
+            <audio id="remoteVoiceAudio" autoplay playsinline></audio>
+            <div id="videoPlaceholder" class="muted">「🖥️ 画面共有に接続」または「📞 通話」を押すと開始します</div>
+          </div>
+
+          <div id="webRemoteControlArea">
+            <div class="row mt" style="justify-content:center">
+              <button class="nav-btn" data-key="back">◀ 戻る</button>
+              <button class="nav-btn primary" data-key="home">⬤ ホーム</button>
+              <button class="nav-btn" data-key="recents">▢ 履歴</button>
+              <button class="nav-btn" data-key="notifications">🔔 通知欄</button>
+              <button id="webRemoteVolDownBtn">🔉 音量-</button>
+              <button id="webRemoteVolUpBtn">🔊 音量+</button>
+              <button id="webNavWake">💡 点灯</button>
+              <button class="nav-btn" data-key="lock">🔒 ロック</button>
+            </div>
+            <div class="row mt">
+              <input id="remoteTextInput" type="text" placeholder="相手の入力欄へ文字を送信..." style="flex:1" />
+              <button id="remoteTextBtn" class="primary">⌨️ 入力送信</button>
+            </div>
+          </div>
         </div>
+      </section>
+
+      <!-- 3. リアルタイムカメラ＆シャッター・音声 -->
+      <section id="tab-camera" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <div class="row" style="justify-content:space-between;margin-bottom:8px">
+              <h3 style="margin:0">📷 リアルタイムカメラ＆シャッター</h3>
+              <span id="liveCamHud" class="hud-pill">⚪ 停止中</span>
+            </div>
+            <div class="row">
+              <select id="camFacingSelect" style="width:auto">
+                <option value="back">背面カメラ</option>
+                <option value="front">前面カメラ</option>
+              </select>
+              <button id="liveCamStartBtn" class="primary">🎥 ライブ開始</button>
+              <button id="liveCamFlipBtn" class="sm hidden">🔄 前後切替</button>
+              <button id="liveCamSnapBtn" class="warn hidden">📸 シャッター保存</button>
+              <button id="liveCamStopBtn" class="danger hidden">⏹ 終了</button>
+            </div>
+            <div class="screen-stage mt" style="min-height:260px">
+              <video id="liveCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted></video>
+              <div id="liveCamPlaceholder" class="muted">「🎥 ライブ開始」を押すと相手カメラがリアルタイム動画で映り、見ながらシャッター撮影できます</div>
+            </div>
+            <hr style="border:none;border-top:1px solid var(--border);margin:14px 0" />
+            <div class="row">
+              <label style="margin:0;display:flex;align-items:center;gap:4px"><input id="camFlashCheck" type="checkbox" /> フラッシュ</label>
+              <button id="camSnapBtn" class="sm" style="flex:1">📸 静止画クイック撮影</button>
+            </div>
+            <div id="camSnapList" class="list"></div>
+          </div>
+
+          <div class="card">
+            <h3>🗣️ 読み上げ（TTS）＆ 🎙️ 周囲録音</h3>
+            <textarea id="ttsInput" rows="3" placeholder="スマホにしゃべらせたい言葉..."></textarea>
+            <button id="ttsSendBtn" class="primary mt" style="width:100%">🔊 スマホで読み上げる</button>
+            <div class="row mt" style="margin-top:18px">
+              <select id="recSecSelect" style="flex:1">
+                <option value="5">5秒録音</option><option value="10">10秒録音</option><option value="20">20秒録音</option>
+              </select>
+              <button id="recStartBtn" class="danger" style="flex:1">⏺ 録音開始</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 4. アクセス履歴 -->
+      <section id="tab-history" class="tab-panel hidden">
         <div class="card">
-          <h3>📱 登録端末一覧</h3>
-          <div id="adminDeviceList" class="list"></div>
+          <div class="row" style="justify-content:space-between">
+            <h3 style="margin:0">📜 この端末へのアクセス履歴</h3>
+            <button id="clearAccessLogsBtn" class="sm danger">🗑️ 履歴消去</button>
+          </div>
+          <p class="muted mt">誰がいつ画面共有・通話・カメラ・操作にアクセスしたか（パスワード失敗含む）がリアルタイムで記録されます。</p>
+          <div id="accessLogList" class="list"></div>
         </div>
-      </div>
-    </section>
+      </section>
+
+      <!-- 5. 通知 -->
+      <section id="tab-notify" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>🔔 通知ミラーリング</h3>
+            <div class="row">
+              <input id="notifSearchInput" type="text" placeholder="絞り込み..." style="flex:1" />
+              <button id="enableBrowserNotifBtn" class="sm">ブラウザ通知ON</button>
+              <button id="clearNotifBtn" class="sm danger">履歴クリア</button>
+            </div>
+            <div id="mutedAppsBar" class="row mt"></div>
+            <div id="notifList" class="list"></div>
+          </div>
+          <div class="card">
+            <h3>⚡ バッテリーアラート設定</h3>
+            <label>低下アラート（%以下）</label><input id="batLowInput" type="number" min="5" max="50" value="20" />
+            <label>充電完了アラート（%以上）</label><input id="batHighInput" type="number" min="60" max="100" value="80" />
+            <button id="saveBatAlertBtn" class="primary mt" style="width:100%">閾値を保存</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. ファイル転送 -->
+      <section id="tab-files" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>🚀 爆速LANファイルマネージャー</h3>
+            <div class="item mt"><div id="lanUrlText" style="font-weight:700;word-break:break-all">未取得</div></div>
+            <div class="row mt">
+              <button id="openLanBtn" class="primary" style="flex:1">📂 開く</button>
+              <button id="copyLanBtn">コピー</button>
+            </div>
+          </div>
+          <div class="card">
+            <h3>☁️ 外出先クイック送信（500KB以下）</h3>
+            <input id="quickFileInput" type="file" class="mt" />
+            <button id="quickFileSendBtn" class="primary mt" style="width:100%">タイムラインへ送信</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. アプリ管理 -->
+      <section id="tab-apps" class="tab-panel hidden">
+        <div class="card">
+          <h3>📦 インストール済みアプリ＆APK抽出</h3>
+          <div class="row">
+            <input id="appSearchInput" type="text" placeholder="検索..." style="flex:1" />
+            <button id="syncAppsBtn" class="primary">🔄 一覧を取得</button>
+          </div>
+          <div id="appList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 8. クリップボード -->
+      <section id="tab-clipboard" class="tab-panel hidden">
+        <div class="card">
+          <h3>📋 クリップボード双方向同期</h3>
+          <textarea id="clipInput" rows="3" placeholder="テキスト..."></textarea>
+          <div class="row mt">
+            <button id="clipSendBtn" class="primary">📤 送信＆保存</button>
+            <button id="clipReadBrowserBtn">📋 貼付</button>
+          </div>
+          <div id="clipList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 9. タイムライン -->
+      <section id="tab-timeline" class="tab-panel hidden">
+        <div class="card">
+          <h3>💬 自分用タイムライン</h3>
+          <div class="row">
+            <input id="tlInput" type="text" placeholder="メモ・URL..." style="flex:1" />
+            <button id="tlSendBtn" class="primary">送信</button>
+          </div>
+          <div class="row mt">
+            <input id="tlFileInput" type="file" style="flex:1" />
+            <button id="tlFileBtn" class="sm">📎 ファイル添付</button>
+          </div>
+          <div id="tlList" class="list"></div>
+        </div>
+      </section>
+
+      <!-- 10. 設定 -->
+      <section id="tab-settings" class="tab-panel hidden">
+        <div class="grid">
+          <div class="card">
+            <h3>👤 アカウント</h3>
+            <p class="muted">メール：<strong id="settingsEmail"></strong></p>
+            <p class="muted">UID：<code id="settingsUid"></code></p>
+            <button id="switchAccountBtn" class="mt">🔄 ログアウト / 切替</button>
+          </div>
+          <div class="card">
+            <h3>📦 最新APK</h3>
+            <p id="releaseInfo" class="muted">確認中...</p>
+            <div class="row mt">
+              <button id="checkReleaseBtn" class="primary">再確認</button>
+              <a id="downloadApkBtn" href="https://github.com/astetris/linker-droid/releases/latest" target="_blank"><button>APKページ</button></a>
+            </div>
+          </div>
+          <div class="card">
+            <h3>⚠️ データリセット</h3>
+            <input id="resetConfirmInput" type="text" placeholder="RESET と入力" />
+            <button id="resetDataBtn" class="danger mt" style="width:100%">全データ削除</button>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </div>
-<script type="module" src="app.js?v=1.5.1&rv=2"></script>
+
+<script type="module" src="app.js?v=1.6.0"></script>
 </body>
 </html>
