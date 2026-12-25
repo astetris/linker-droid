@@ -35,8 +35,11 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
+if ("caches" in window) {
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.6.6-ui3") caches.delete(k); })).catch(() => {});
+}
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.6&ui=2").then((reg) => {
+  navigator.serviceWorker.register("./sw.js?v=1.6.6&ui=3").then((reg) => {
     try { reg.update(); } catch {}
   }).catch(() => {});
 }
@@ -1152,7 +1155,12 @@ $("webNavWake").onclick = () => { sendRtcControl({ type: "wake" }, "wake_screen"
 $("remoteTextBtn").onclick = () => {
   const text = $("remoteTextInput").value;
   if (!text) return showToast("送信する文字を入力してください");
-  sendRtcControl({ type: "text", text }, "remote_text", { text });
+  if (!webHostAllowsRemote) return showToast("相手スマホの遠隔タッチ許可がOFFです");
+  if (rtcCtrlDc && rtcCtrlDc.readyState === "open") {
+    rtcCtrlDc.send(JSON.stringify({ type: "text", text }));
+  } else {
+    sendCommand("remote_text", { text }, true);
+  }
   $("remoteTextInput").value = "";
   showToast("⌨️ 入力欄へ送信しました");
 };
