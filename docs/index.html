@@ -102,6 +102,16 @@
       display: flex; justify-content: center; align-items: center; min-height: 320px; padding: 8px; overflow: hidden; position: relative;
     }
     #remoteVideo, #liveCamVideo { max-width: 100%; max-height: 70vh; border-radius: 10px; background: #000; }
+    .remote-live-layout { display: grid; grid-template-columns: 1fr; gap: 12px; align-items: start; margin-top: 10px; }
+    .remote-side-panel { display: flex; flex-direction: column; gap: 10px; }
+    @media (min-width: 860px) {
+      .remote-live-layout { grid-template-columns: minmax(0, 1.35fr) minmax(290px, 0.85fr); }
+      .remote-live-layout #remoteVideo { max-height: 74vh; }
+    }
+    @media (max-width: 859px) {
+      .remote-live-layout .screen-stage { min-height: 240px; }
+      .remote-live-layout #remoteVideo { max-height: 54vh; }
+    }
     #remoteVideo { cursor: crosshair; touch-action: none; user-select: none; }
     .hud-pill {
       display: inline-block; padding: 5px 12px; border-radius: 999px; font-size: 0.8rem; font-weight: 700;
@@ -371,28 +381,53 @@
             </div>
           </div>
 
-          <div id="remoteStage" class="screen-stage mt">
-            <video id="remoteVideo" class="hidden" autoplay playsinline webkit-playsinline muted></video>
-            <video id="hostCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;top:10px;right:10px;width:118px;height:158px;border-radius:12px;border:2px solid var(--accent);background:#000;object-fit:cover;z-index:5"></video>
-            <video id="myCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;bottom:10px;right:10px;width:90px;height:120px;border-radius:10px;border:2px solid var(--success);background:#000;object-fit:cover;z-index:5"></video>
-            <audio id="remoteVoiceAudio" autoplay playsinline></audio>
-            <div id="videoPlaceholder" class="muted">「🖥️ 画面共有に接続」または「📞 通話」を押すと開始します</div>
-          </div>
-
-          <div id="webRemoteControlArea">
-            <div class="row mt" style="justify-content:center">
-              <button class="nav-btn" data-key="back">◀ 戻る</button>
-              <button class="nav-btn primary" data-key="home">⬤ ホーム</button>
-              <button class="nav-btn" data-key="recents">▢ 履歴</button>
-              <button class="nav-btn" data-key="notifications">🔔 通知欄</button>
-              <button id="webRemoteVolDownBtn">🔉 音量-</button>
-              <button id="webRemoteVolUpBtn">🔊 音量+</button>
-              <button id="webNavWake">💡 点灯</button>
-              <button class="nav-btn" data-key="lock">🔒 ロック</button>
+          <div class="remote-live-layout">
+            <div id="remoteStage" class="screen-stage">
+              <video id="remoteVideo" class="hidden" autoplay playsinline webkit-playsinline muted></video>
+              <video id="hostCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;top:10px;right:10px;width:118px;height:158px;border-radius:12px;border:2px solid var(--accent);background:#000;object-fit:cover;z-index:5"></video>
+              <video id="myCamVideo" class="hidden" autoplay playsinline webkit-playsinline muted style="position:absolute;bottom:10px;right:10px;width:90px;height:120px;border-radius:10px;border:2px solid var(--success);background:#000;object-fit:cover;z-index:5"></video>
+              <audio id="remoteVoiceAudio" autoplay playsinline></audio>
+              <div id="videoPlaceholder" class="muted">「🖥️ 画面共有に接続」または「📞 通話」を押すと開始します</div>
             </div>
-            <div class="row mt">
-              <input id="remoteTextInput" type="text" placeholder="相手の入力欄へ文字を送信..." style="flex:1" />
-              <button id="remoteTextBtn" class="primary">⌨️ 入力送信</button>
+
+            <div id="webRemoteControlArea" class="remote-side-panel">
+              <div class="item">
+                <div class="muted" style="margin-bottom:6px">⌨️ 画面を見ながら送信（文字入力・URLを開く・貼付・合図）</div>
+                <div class="row">
+                  <input id="remoteTextInput" type="text" placeholder="文字やURL（https://...）を入力..." style="flex:1" />
+                  <button id="remotePasteBtn" class="sm" title="自分のクリップボードから貼り付け">📥 貼付</button>
+                </div>
+                <div class="row mt">
+                  <button id="remoteTextBtn" class="sm primary" style="flex:1">⌨️ 入力欄へ送信</button>
+                  <button id="remoteOpenUrlBtn" class="sm success" style="flex:1">🌐 URLを開く</button>
+                </div>
+                <div class="row mt">
+                  <button id="remoteSendClipBtn" class="sm" style="flex:1">📋 貼付送信</button>
+                  <button id="remoteSendToastBtn" class="sm" style="flex:1">💬 合図</button>
+                  <button id="remoteSendTtsBtn" class="sm" style="flex:1">🗣️ 読上</button>
+                </div>
+              </div>
+
+              <div class="item">
+                <div class="muted" style="margin-bottom:6px">🎮 ナビ・音量・メディア操作</div>
+                <div class="row" style="justify-content:center">
+                  <button class="sm nav-btn" data-key="back">◀ 戻る</button>
+                  <button class="sm nav-btn primary" data-key="home">⬤ ホーム</button>
+                  <button class="sm nav-btn" data-key="recents">▢ 履歴</button>
+                  <button class="sm nav-btn" data-key="notifications">🔔 通知</button>
+                </div>
+                <div class="row mt" style="justify-content:center">
+                  <button id="webRemoteVolDownBtn" class="sm">🔉 音量-</button>
+                  <button id="webRemoteVolUpBtn" class="sm">🔊 音量+</button>
+                  <button id="webNavWake" class="sm">💡 点灯</button>
+                  <button class="sm nav-btn" data-key="lock">🔒 ロック</button>
+                </div>
+                <div class="row mt" style="justify-content:center">
+                  <button id="remoteMediaPrevBtn" class="sm">⏮ 前</button>
+                  <button id="remoteMediaPlayBtn" class="sm">⏯ 再生/停止</button>
+                  <button id="remoteMediaNextBtn" class="sm">⏭ 次</button>
+                </div>
+              </div>
             </div>
           </div>
         </div>
@@ -564,6 +599,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.6.6"></script>
+<script type="module" src="app.js?v=1.6.6&ui=2"></script>
 </body>
 </html>

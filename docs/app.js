@@ -36,7 +36,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.6").then((reg) => {
+  navigator.serviceWorker.register("./sw.js?v=1.6.6&ui=2").then((reg) => {
     try { reg.update(); } catch {}
   }).catch(() => {});
 }
@@ -1151,11 +1151,56 @@ $("webRemoteVolUpBtn").onclick = () => {
 $("webNavWake").onclick = () => { sendRtcControl({ type: "wake" }, "wake_screen", {}); showToast("画面点灯コマンド送信"); };
 $("remoteTextBtn").onclick = () => {
   const text = $("remoteTextInput").value;
-  if (!text) return;
+  if (!text) return showToast("送信する文字を入力してください");
   sendRtcControl({ type: "text", text }, "remote_text", { text });
   $("remoteTextInput").value = "";
-  showToast("文字を送信しました");
+  showToast("⌨️ 入力欄へ送信しました");
 };
+$("remoteTextInput").onkeydown = (e) => {
+  if (e.key === "Enter") $("remoteTextBtn").click();
+};
+$("remotePasteBtn").onclick = async () => {
+  try {
+    const clip = await navigator.clipboard.readText();
+    if (!clip) return showToast("クリップボードが空です");
+    $("remoteTextInput").value = clip;
+    $("remoteTextInput").focus();
+    showToast("📥 貼り付けました");
+  } catch {
+    showToast("ブラウザのクリップボード読み取りが許可されていません");
+  }
+};
+$("remoteOpenUrlBtn").onclick = () => {
+  let u = $("remoteTextInput").value.trim();
+  if (!u) return showToast("開くURLを入力してください");
+  if (!/^https?:\/\//i.test(u)) u = "https://" + u;
+  sendCommand("open_url", { url: u }, true);
+  $("remoteTextInput").value = "";
+  showToast("🌐 URLを開きました");
+};
+$("remoteSendClipBtn").onclick = () => {
+  const text = $("remoteTextInput").value;
+  if (!text) return showToast("送る文字を入力してください");
+  sendCommand("set_clipboard", { text }, true);
+  $("remoteTextInput").value = "";
+  showToast("📋 相手クリップボードへ送信しました");
+};
+$("remoteSendToastBtn").onclick = () => {
+  const text = $("remoteTextInput").value.trim() || "LinkerDroid!";
+  sendCommand("toast_vibrate", { text }, true);
+  $("remoteTextInput").value = "";
+  showToast("💬 合図を送信しました");
+};
+$("remoteSendTtsBtn").onclick = () => {
+  const text = $("remoteTextInput").value.trim();
+  if (!text) return showToast("読み上げる言葉を入力してください");
+  sendCommand("speak_text", { text }, true);
+  $("remoteTextInput").value = "";
+  showToast("🗣️ 読み上げを送信しました");
+};
+$("remoteMediaPrevBtn").onclick = () => sendCommand("media_control", { action: "prev" }, true);
+$("remoteMediaPlayBtn").onclick = () => sendCommand("media_control", { action: "play_pause" }, true);
+$("remoteMediaNextBtn").onclick = () => sendCommand("media_control", { action: "next" }, true);
 
 const rv = $("remoteVideo");
 let vd = null;
