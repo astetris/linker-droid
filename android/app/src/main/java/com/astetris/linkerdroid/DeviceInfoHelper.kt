@@ -78,7 +78,7 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.5" } catch (_: Exception) { "1.6.5" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.6" } catch (_: Exception) { "1.6.6" }
         val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         val dndOk = try { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted } catch (_: Exception) { false }
 
@@ -119,6 +119,7 @@ object DeviceInfoHelper {
             "accessPassEnabled" to passEnabled,
             "accessPassHash" to passHash,
             "isBeingViewed" to WebRtcScreenHost.isSessionActive,
+            "activeViewerCount" to WebRtcScreenHost.activeViewerCount,
             "activeViewerName" to WebRtcScreenHost.activeViewerName,
             "activeSessionMode" to WebRtcScreenHost.activeSessionMode,
             "online" to true

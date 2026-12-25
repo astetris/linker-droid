@@ -39,6 +39,8 @@ import java.util.concurrent.Executors
 object WebRtcScreenHost {
 
     private const val HOST_PREFS = "linkerdroid_host_prefs"
+    const val MAX_SCREEN_VIEWERS = 4
+
     @Volatile private var prefsLoaded = false
 
     @Volatile var isCapturing = false
@@ -49,6 +51,8 @@ object WebRtcScreenHost {
         private set
 
     @Volatile var isSessionActive = false
+        private set
+    @Volatile var activeViewerCount = 0
         private set
     @Volatile var activeViewerName: String = ""
         private set
@@ -64,7 +68,6 @@ object WebRtcScreenHost {
     @Volatile var hostCamEnabled = false
     @Volatile var hostCamFront = true
 
-    @Volatile var viewerWantsBgm = true
     @Volatile var viewerCamActive = false
     @Volatile var remoteViewerCamTrack: VideoTrack? = null
     @Volatile var lastCamError: String? = null
@@ -72,9 +75,34 @@ object WebRtcScreenHost {
     var onHostUiUpdate: (() -> Unit)? = null
     var onAccessStateChanged: ((active: Boolean, viewerName: String, mode: String, viewOnly: Boolean) -> Unit)? = null
 
+    private class ViewerPeer(
+        val sessionId: String,
+        val uid: String,
+        val viewerName: String,
+        val sessionMode: String,
+        val viewOnly: Boolean,
+        val sessionRef: DocumentReference,
+        var pc: PeerConnection? = null,
+        var screenSender: RtpSender? = null,
+        var camSender: RtpSender? = null,
+        var audioSender: RtpSender? = null,
+        var controlChannel: DataChannel? = null,
+        var bgmChannel: DataChannel? = null,
+        var viewerCandListener: ListenerRegistration? = null,
+        @Volatile var wantsBgm: Boolean = true,
+        @Volatile var hasVoice: Boolean = false,
+        @Volatile var hasCam: Boolean = false,
+        @Volatile var remoteCamTrack: VideoTrack? = null
+    )
+
     private val rtcExecutor = Executors.newSingleThreadExecutor()
     private val db by lazy { FirebaseFirestore.getInstance() }
     private var appCtx: Context? = null
+
+    // シングルスレッド(rtcExecutor)専用ピア管理マップ
+    private val peers = LinkedHashMap<String, ViewerPeer>()
+    // Bgmスレッドからロックフリーで読める最新BGMチャネル一覧スナップショット
+    @Volatile private var activeBgmChannels: List<DataChannel> = emptyList()
 
     private var capturer: LinkerScreenCapturer? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
@@ -82,22 +110,17 @@ object WebRtcScreenHost {
     private var videoTrack: VideoTrack? = null
     private var bgmSender: SystemAudioSender? = null
 
-    private var peerConnection: PeerConnection? = null
-    private var activeSessionRef: DocumentReference? = null
-    private var activeSessionId: String = ""
-    private var activeUid: String = ""
-    private var screenSender: RtpSender? = null
-    private var camSender: RtpSender? = null
+    // 共有のホストマイク・カメラ（必要なピアが1つ以上ある間だけ起動）
     private var hostAudioSource: AudioSource? = null
     private var hostAudioTrack: AudioTrack? = null
     private var hostCamSession: LiveCameraSession? = null
 
-    @Volatile private var controlChannel: DataChannel? = null
-    @Volatile private var bgmChannel: DataChannel? = null
-    private var viewerCandListener: ListenerRegistration? = null
-
     private var rawW = 1080
     private var rawH = 2400
+    private var requestedShortSide = 720
+    private var requestedFps = 60
+    private var requestedPriority = "smooth"
+    private var requestedBitrateKbps = 0
     private var appliedFps = 60
     private var curMaxBitrateBps = 5_000_000
     private var curDegradation = RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
@@ -134,26 +157,93 @@ object WebRtcScreenHost {
         else -> if (viewOnly || !hostAllowRemoteControl) "👀 画面閲覧のみ" else "🎮 画面閲覧・遠隔操作"
     }
 
+    private fun refreshBgmChannelsSnapshot() {
+        val list = ArrayList<DataChannel>()
+        for (p in peers.values) {
+            val dc = p.bgmChannel
+            if (p.sessionMode == "screen" && p.wantsBgm && dc != null) {
+                list.add(dc)
+            }
+        }
+        activeBgmChannels = list
+    }
+
+    private fun refreshActiveSummary(notifyAlert: Boolean = false, endedViewer: String = "", endedMode: String = "") {
+        val count = peers.size
+        activeViewerCount = count
+        isSessionActive = count > 0
+        if (count == 0) {
+            activeViewerName = ""
+            activeSessionMode = ""
+            activeViewOnly = false
+            viewerCamActive = false
+            remoteViewerCamTrack = null
+        } else {
+            val names = peers.values.map { it.viewerName }.distinct().joinToString(" / ")
+            activeViewerName = if (count >= 2) "$names (${count}人)" else names
+            activeSessionMode = peers.values.last().sessionMode
+            activeViewOnly = peers.values.all { it.viewOnly }
+            val camPeer = peers.values.lastOrNull { it.remoteCamTrack != null }
+            remoteViewerCamTrack = camPeer?.remoteCamTrack
+            viewerCamActive = (remoteViewerCamTrack != null)
+        }
+        refreshBgmChannelsSnapshot()
+        if (count > 0) {
+            if (notifyAlert) {
+                onAccessStateChanged?.invoke(true, activeViewerName, activeSessionMode, activeViewOnly)
+            }
+        } else if (endedViewer.isNotEmpty() || notifyAlert) {
+            onAccessStateChanged?.invoke(false, endedViewer, endedMode, false)
+        }
+        onHostUiUpdate?.invoke()
+    }
+
+    private fun cleanupUnusedHostMedia(ctx: Context) {
+        val needCam = peers.values.any { it.hasCam }
+        if (!needCam && hostCamSession != null) {
+            hostCamSession?.stop()
+            hostCamSession = null
+        }
+        val needVoice = peers.values.any { it.hasVoice }
+        val wasVoice = ownVoiceActive
+        ownVoiceActive = needVoice
+        if (!needVoice) {
+            if (wasVoice) CallStateGuard.markOwnVoiceEnded()
+            try { hostAudioTrack?.dispose() } catch (_: Throwable) {}
+            try { hostAudioSource?.dispose() } catch (_: Throwable) {}
+            hostAudioTrack = null
+            hostAudioSource = null
+            CallStateGuard.applySpeakerIfVoiceCall(ctx, false, CallStateGuard.isExternalCallActive(ctx, false))
+        }
+    }
+
     fun enforceExternalCallGuard(context: Context): Boolean {
         loadPrefs(context)
         val ctx = context.applicationContext
         val ext = CallStateGuard.isExternalCallActive(ctx, ownVoiceActive)
         val changed = (ext != externalCallBlocked)
         externalCallBlocked = ext
-        // 他アプリ通話中は「実行中の回線だけ」一時停止し、ユーザー保存設定(hostMicEnabled/hostCamEnabled)は上書きしない
-        if (ext && (ownVoiceActive || hostCamSession != null || hostAudioTrack != null || activeSessionMode == "camera_live")) {
+        if (ext && (ownVoiceActive || hostCamSession != null || hostAudioTrack != null || peers.values.any { it.sessionMode != "screen" })) {
             rtcExecutor.execute {
+                val nonScreenIds = peers.values.filter { it.sessionMode != "screen" }.map { it.sessionId }
+                nonScreenIds.forEach { sid -> kickPeerInternal(sid, "外部通話開始のため終了") }
+
                 val hadVoice = ownVoiceActive
                 ownVoiceActive = false
-                try { camSender?.setTrack(null, false) } catch (_: Throwable) {}
+                for (p in peers.values) {
+                    if (p.hasCam) {
+                        try { p.camSender?.setTrack(null, false) } catch (_: Throwable) {}
+                        p.hasCam = false
+                        sendControlToPeer(p, JSONObject().put("type", "host_cam").put("enabled", false))
+                    }
+                    if (p.hasVoice) {
+                        p.hasVoice = false
+                        if (hadVoice) sendControlToPeer(p, JSONObject().put("type", "renegotiate").put("reason", "host_voice_off"))
+                    }
+                }
                 hostCamSession?.stop(); hostCamSession = null
                 try { hostAudioTrack?.setEnabled(false) } catch (_: Throwable) {}
-                sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", false))
-                if (activeSessionMode == "voice_call" || activeSessionMode == "video_call" || activeSessionMode == "camera_live") {
-                    kickCurrentViewerInternal("外部通話開始のため終了")
-                } else if (hadVoice) {
-                    sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_voice_off"))
-                }
+                cleanupUnusedHostMedia(ctx)
                 onHostUiUpdate?.invoke()
             }
         } else if (changed) {
@@ -230,8 +320,8 @@ object WebRtcScreenHost {
                         sender.start(
                             context = ctx,
                             projection = mp,
-                            channelProvider = { bgmChannel },
-                            shouldSend = { activeSessionMode == "screen" && hostBgmEnabled && viewerWantsBgm }
+                            channelsProvider = { activeBgmChannels },
+                            shouldSend = { hostBgmEnabled && activeBgmChannels.isNotEmpty() }
                         )
                     }
                 }
@@ -253,23 +343,26 @@ object WebRtcScreenHost {
         if (context != null) loadPrefs(context)
         hostAllowRemoteControl = enabled
         savePrefs(context)
-        sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", enabled))
+        rtcExecutor.execute {
+            broadcastControl(JSONObject().put("type", "host_remote_allowed").put("enabled", enabled))
+        }
     }
 
     fun setHostMic(context: Context, enabled: Boolean): Boolean {
         loadPrefs(context)
-        if (enabled && enforceExternalCallGuard(context)) {
-            return false
-        }
+        if (enabled && enforceExternalCallGuard(context)) return false
         hostMicEnabled = enabled
         savePrefs(context)
         rtcExecutor.execute {
-            if (peerConnection != null && activeSessionMode == "screen") {
+            val screenPeers = peers.values.filter { it.sessionMode == "screen" }
+            if (screenPeers.isNotEmpty()) {
                 if (enabled && hostAudioTrack == null) {
-                    sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
+                    screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "renegotiate").put("reason", "host_mic")) }
                 } else {
                     try { hostAudioTrack?.setEnabled(enabled) } catch (_: Throwable) {}
-                    if (!enabled) sendControlToViewer(JSONObject().put("type", "host_mic_off"))
+                    if (!enabled) {
+                        screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "host_mic_off")) }
+                    }
                 }
             }
         }
@@ -278,22 +371,24 @@ object WebRtcScreenHost {
 
     fun setHostCam(context: Context, enabled: Boolean): Boolean {
         loadPrefs(context)
-        if (enabled && enforceExternalCallGuard(context)) {
-            return false
-        }
+        if (enabled && enforceExternalCallGuard(context)) return false
         hostCamEnabled = enabled
         savePrefs(context)
         rtcExecutor.execute {
-            if (peerConnection != null && activeSessionMode == "screen") {
+            val screenPeers = peers.values.filter { it.sessionMode == "screen" }
+            if (screenPeers.isNotEmpty()) {
                 if (enabled) {
-                    sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
+                    screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "renegotiate").put("reason", "host_cam")) }
                 } else {
-                    try { camSender?.setTrack(null, false) } catch (_: Throwable) {}
-                    hostCamSession?.stop(); hostCamSession = null
-                    sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", false))
+                    screenPeers.forEach { p ->
+                        try { p.camSender?.setTrack(null, false) } catch (_: Throwable) {}
+                        p.hasCam = false
+                        sendControlToPeer(p, JSONObject().put("type", "host_cam").put("enabled", false))
+                    }
+                    appCtx?.let { cleanupUnusedHostMedia(it) }
                 }
-            } else if (!enabled && activeSessionMode == "screen") {
-                hostCamSession?.stop(); hostCamSession = null
+            } else if (!enabled) {
+                appCtx?.let { cleanupUnusedHostMedia(it) }
             }
         }
         return true
@@ -307,21 +402,30 @@ object WebRtcScreenHost {
     }
 
     fun kickCurrentViewer(reason: String = "ホスト側で終了しました") {
-        rtcExecutor.execute { kickCurrentViewerInternal(reason) }
+        rtcExecutor.execute {
+            val ids = peers.keys.toList()
+            for (sid in ids) {
+                kickPeerInternal(sid, reason)
+            }
+        }
     }
 
-    private fun kickCurrentViewerInternal(reason: String) {
-        sendControlToViewer(JSONObject().put("type", "host_kick").put("reason", reason))
+    private fun kickPeerInternal(sessionId: String, reason: String) {
+        val p = peers[sessionId] ?: return
+        sendControlToPeer(p, JSONObject().put("type", "host_kick").put("reason", reason))
         try {
-            activeSessionRef?.set(mapOf("status" to "ended_by_host", "reason" to reason), SetOptions.merge())
+            p.sessionRef.set(mapOf("status" to "ended_by_host", "reason" to reason), SetOptions.merge())
         } catch (_: Throwable) {}
-        closePeerOnlyInternal()
+        closeSinglePeerInternal(sessionId, notifyEnd = true)
     }
 
     fun handleViewerLeave(sessionId: String) {
         rtcExecutor.execute {
-            if (sessionId.isEmpty() || sessionId == activeSessionId) {
-                closePeerOnlyInternal()
+            if (sessionId.isNotEmpty()) {
+                closeSinglePeerInternal(sessionId, notifyEnd = true)
+            } else {
+                val ids = peers.keys.toList()
+                ids.forEach { closeSinglePeerInternal(it, notifyEnd = true) }
             }
         }
     }
@@ -353,25 +457,28 @@ object WebRtcScreenHost {
         return (boosted * 1_000_000.0).toInt().coerceIn(1_200_000, 24_000_000)
     }
 
-    private fun applyStreamConfigInternal(shortSide: Int, fps: Int, priority: String, customBitrateKbps: Int) {
-        val safeShort = shortSide.coerceIn(360, 1280)
-        val safeFps = fps.coerceIn(15, 120)
+    private fun applyStreamConfigForCurrentViewers() {
+        val screenCount = peers.values.count { it.sessionMode == "screen" }.coerceAtLeast(1)
+        val multi = screenCount >= 2
+        val safeShort = if (multi) requestedShortSide.coerceIn(360, 720) else requestedShortSide.coerceIn(360, 1280)
+        val safeFps = if (multi) requestedFps.coerceIn(15, 60) else requestedFps.coerceIn(15, 120)
         appliedFps = safeFps
-        curDegradation = when (priority) {
+        curDegradation = when (requestedPriority) {
             "quality" -> RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
             "balanced" -> RtpParameters.DegradationPreference.BALANCED
             else -> RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
         }
-        curMaxBitrateBps = if (customBitrateKbps > 0) (customBitrateKbps * 1000).coerceIn(1_000_000, 24_000_000)
-        else computeSafeBitrateBps(safeShort, safeFps, priority)
+        val rawBps = if (requestedBitrateKbps > 0) (requestedBitrateKbps * 1000).coerceIn(1_000_000, 24_000_000)
+        else computeSafeBitrateBps(safeShort, safeFps, requestedPriority)
+        curMaxBitrateBps = if (multi) rawBps.coerceAtMost(4_000_000) else rawBps
 
         val (w, h) = calcCaptureSize(safeShort)
         try { videoSource?.adaptOutputFormat(w, h, safeFps) } catch (_: Throwable) {}
-        applyScreenBitrateToSender()
+        applyScreenBitrateToAllSenders()
     }
 
-    private fun applyScreenBitrateToSender() {
-        val sender = screenSender ?: return
+    private fun applyScreenBitrateToSender(sender: RtpSender?) {
+        sender ?: return
         try {
             val params = sender.parameters
             params.degradationPreference = curDegradation
@@ -383,6 +490,12 @@ object WebRtcScreenHost {
             }
             sender.parameters = params
         } catch (_: Throwable) {}
+    }
+
+    private fun applyScreenBitrateToAllSenders() {
+        for (p in peers.values) {
+            if (p.sessionMode == "screen") applyScreenBitrateToSender(p.screenSender)
+        }
     }
 
     private fun injectFirstVideoBitrateSdp(sdp: String, maxKbps: Int): String {
@@ -402,10 +515,11 @@ object WebRtcScreenHost {
         return lines.joinToString(sep)
     }
 
-    private fun handleRemoteMediaTrack(track: MediaStreamTrack?) {
+    private fun handleRemoteMediaTrack(peer: ViewerPeer, track: MediaStreamTrack?) {
         when (track) {
             is VideoTrack -> {
                 try { track.setEnabled(true) } catch (_: Throwable) {}
+                peer.remoteCamTrack = track
                 remoteViewerCamTrack = track
                 viewerCamActive = true
                 onHostUiUpdate?.invoke()
@@ -414,6 +528,36 @@ object WebRtcScreenHost {
                 try { track.setEnabled(true); track.setVolume(1.5) } catch (_: Throwable) {}
             }
         }
+    }
+
+    private fun ensureHostCamTrack(ctx: Context, useFront: Boolean): VideoTrack? {
+        val existing = hostCamSession?.videoTrack
+        if (existing != null) return existing
+        val camSess = LiveCameraSession()
+        val camTrack = camSess.start(ctx, useFront)
+        if (camTrack != null) {
+            hostCamSession = camSess
+            lastCamError = null
+            return camTrack
+        }
+        lastCamError = camSess.lastError
+        return null
+    }
+
+    private fun ensureHostAudioTrack(ctx: Context): AudioTrack? {
+        val existing = hostAudioTrack
+        if (existing != null) {
+            try { existing.setEnabled(true) } catch (_: Throwable) {}
+            return existing
+        }
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return null
+        val factory = WebRtcCore.factory(ctx)
+        val src = factory.createAudioSource(MediaConstraints())
+        val aTrack = factory.createAudioTrack("ld_host_mic", src)
+        aTrack.setEnabled(true)
+        hostAudioSource = src
+        hostAudioTrack = aTrack
+        return aTrack
     }
 
     fun handleViewerJoin(
@@ -484,11 +628,25 @@ object WebRtcScreenHost {
             return
         }
 
-        val prevVoice = ownVoiceActive
-        if (prevVoice) CallStateGuard.markOwnVoiceEnded()
-        closePeerOnlyInternal(notifyEnd = false)
+        // 同一セッションIDの再接続があれば整理
+        if (peers.containsKey(sessionId)) {
+            closeSinglePeerInternal(sessionId, notifyEnd = false)
+        }
 
-        val extCall = CallStateGuard.isExternalCallActive(ctx, false)
+        // 複数人同時画面共有の管理：
+        // ・screenモードは既存screen視聴者を残したまま追加参加（上限超過時のみ最古を整理）
+        // ・通話 / ライブカメラはハードウェア競合を防ぐため既存の非screenセッションのみ整理
+        if (isScreenMode) {
+            val screenIds = peers.values.filter { it.sessionMode == "screen" }.map { it.sessionId }
+            if (screenIds.size >= MAX_SCREEN_VIEWERS) {
+                closeSinglePeerInternal(screenIds.first(), notifyEnd = true)
+            }
+        } else {
+            val nonScreenIds = peers.values.filter { it.sessionMode != "screen" }.map { it.sessionId }
+            nonScreenIds.forEach { closeSinglePeerInternal(it, notifyEnd = false) }
+        }
+
+        val extCall = CallStateGuard.isExternalCallActive(ctx, ownVoiceActive)
         externalCallBlocked = extCall
         if (extCall && (isCallOnly || isCameraLive)) {
             sessionRef.set(mapOf("status" to "error", "error" to "相手スマホは別のアプリで通話中です"), SetOptions.merge())
@@ -507,7 +665,6 @@ object WebRtcScreenHost {
             return
         }
 
-        // セッション固有のカメラ／マイク有効状態（保存済みの hostMicEnabled / hostCamEnabled / hostCamFront は絶対に変更しない）
         val sessionUseCam = when {
             extCall -> false
             isCameraLive -> hasCamPerm
@@ -523,35 +680,38 @@ object WebRtcScreenHost {
         }
 
         WebRtcCore.ensureInit(ctx)
-        activeUid = uid
-        activeSessionRef = sessionRef
-        activeSessionId = sessionId
-        activeViewerName = viewerName
-        activeSessionMode = sessionMode
-        activeViewOnly = viewOnly
-        isSessionActive = true
-        viewerWantsBgm = wantBgm
-
-        AccessSecurityManager.logAccess(ctx, uid, viewerName, modeLabelForLog(sessionMode, viewOnly), "start")
-        onAccessStateChanged?.invoke(true, viewerName, sessionMode, viewOnly)
+        val peer = ViewerPeer(
+            sessionId = sessionId,
+            uid = uid,
+            viewerName = viewerName,
+            sessionMode = sessionMode,
+            viewOnly = viewOnly,
+            sessionRef = sessionRef,
+            wantsBgm = wantBgm
+        )
 
         if (isScreenMode) {
-            applyStreamConfigInternal(shortSide, fps, priority, bitrateKbps)
+            // 最初の視聴者の設定を基準に反映（複数視聴時は自動で負荷最適化）
+            if (peers.values.none { it.sessionMode == "screen" }) {
+                requestedShortSide = shortSide
+                requestedFps = fps
+                requestedPriority = priority
+                requestedBitrateKbps = bitrateKbps
+            }
         }
 
         val factory = WebRtcCore.factory(ctx)
-        var createdPc: PeerConnection? = null
-
         val pc = factory.createPeerConnection(WebRtcCore.createRtcConfig(), object : PeerConnection.Observer {
             override fun onSignalingChange(s: PeerConnection.SignalingState?) {}
             override fun onIceConnectionChange(s: PeerConnection.IceConnectionState?) {
                 if (s == PeerConnection.IceConnectionState.CONNECTED || s == PeerConnection.IceConnectionState.COMPLETED) {
-                    rtcExecutor.execute { if (peerConnection === createdPc && isScreenMode) applyScreenBitrateToSender() }
-                } else if (s == PeerConnection.IceConnectionState.FAILED ||
-                    s == PeerConnection.IceConnectionState.CLOSED ||
-                    s == PeerConnection.IceConnectionState.DISCONNECTED
-                ) {
-                    rtcExecutor.execute { if (peerConnection === createdPc) closePeerOnlyInternal() }
+                    rtcExecutor.execute {
+                        if (peers[sessionId] === peer && isScreenMode) applyScreenBitrateToSender(peer.screenSender)
+                    }
+                } else if (s == PeerConnection.IceConnectionState.FAILED || s == PeerConnection.IceConnectionState.CLOSED) {
+                    rtcExecutor.execute {
+                        if (peers[sessionId] === peer) closeSinglePeerInternal(sessionId, notifyEnd = true)
+                    }
                 }
             }
             override fun onIceConnectionReceivingChange(b: Boolean) {}
@@ -564,31 +724,34 @@ object WebRtcScreenHost {
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
             override fun onAddStream(s: MediaStream?) {
-                s?.videoTracks?.firstOrNull()?.let { handleRemoteMediaTrack(it) }
-                s?.audioTracks?.firstOrNull()?.let { handleRemoteMediaTrack(it) }
+                s?.videoTracks?.firstOrNull()?.let { handleRemoteMediaTrack(peer, it) }
+                s?.audioTracks?.firstOrNull()?.let { handleRemoteMediaTrack(peer, it) }
             }
             override fun onRemoveStream(s: MediaStream?) {}
             override fun onDataChannel(dc: DataChannel?) {
                 dc ?: return
                 rtcExecutor.execute {
-                    if (peerConnection !== createdPc) return@execute
+                    if (peers[sessionId] !== peer) return@execute
                     when (dc.label()) {
-                        "bgm" -> bgmChannel = dc
+                        "bgm" -> {
+                            peer.bgmChannel = dc
+                            refreshBgmChannelsSnapshot()
+                        }
                         else -> {
-                            controlChannel = dc
+                            peer.controlChannel = dc
                             dc.registerObserver(object : DataChannel.Observer {
                                 override fun onBufferedAmountChange(prev: Long) {}
                                 override fun onStateChange() {
                                     try {
                                         if (dc.state() == DataChannel.State.OPEN) {
-                                            sendControlToViewer(JSONObject().put("type", "host_remote_allowed").put("enabled", hostAllowRemoteControl))
-                                            sendControlToViewer(JSONObject().put("type", "host_cam").put("enabled", hostCamSession?.videoTrack != null))
+                                            sendControlToPeer(peer, JSONObject().put("type", "host_remote_allowed").put("enabled", hostAllowRemoteControl))
+                                            sendControlToPeer(peer, JSONObject().put("type", "host_cam").put("enabled", peer.hasCam && hostCamSession?.videoTrack != null))
                                             if (isScreenMode) {
-                                                if (!externalCallBlocked && hostCamEnabled && camSender == null) {
-                                                    sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
+                                                if (!externalCallBlocked && hostCamEnabled && peer.camSender == null) {
+                                                    sendControlToPeer(peer, JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
                                                 }
-                                                if (!externalCallBlocked && hostMicEnabled && hostAudioTrack == null) {
-                                                    sendControlToViewer(JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
+                                                if (!externalCallBlocked && hostMicEnabled && peer.audioSender == null) {
+                                                    sendControlToPeer(peer, JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
                                                 }
                                             }
                                         }
@@ -598,7 +761,7 @@ object WebRtcScreenHost {
                                     try {
                                         val bytes = ByteArray(buffer.data.remaining())
                                         buffer.data.get(bytes)
-                                        handleControlJson(ctx, String(bytes, Charsets.UTF_8))
+                                        handleControlJson(ctx, peer, String(bytes, Charsets.UTF_8))
                                     } catch (_: Throwable) {}
                                 }
                             })
@@ -608,24 +771,26 @@ object WebRtcScreenHost {
             }
             override fun onRenegotiationNeeded() {}
             override fun onAddTrack(r: RtpReceiver?, ms: Array<out MediaStream>?) {
-                handleRemoteMediaTrack(r?.track())
+                handleRemoteMediaTrack(peer, r?.track())
             }
             override fun onTrack(transceiver: RtpTransceiver?) {
-                handleRemoteMediaTrack(transceiver?.receiver?.track())
+                handleRemoteMediaTrack(peer, transceiver?.receiver?.track())
             }
         }) ?: run {
-            closePeerOnlyInternal()
             sessionRef.set(mapOf("status" to "error", "error" to "Host PeerConnection作成失敗"), SetOptions.merge())
             return
         }
 
-        createdPc = pc
-        peerConnection = pc
+        peer.pc = pc
+        peers[sessionId] = peer
 
         if (isScreenMode && track != null) {
-            screenSender = pc.addTrack(track, listOf("ld_stream"))
-            applyScreenBitrateToSender()
+            peer.screenSender = pc.addTrack(track, listOf("ld_stream"))
+            applyStreamConfigForCurrentViewers()
         }
+
+        AccessSecurityManager.logAccess(ctx, uid, viewerName, modeLabelForLog(sessionMode, viewOnly), "start")
+        refreshActiveSummary(notifyAlert = true)
 
         sessionRef.get().addOnSuccessListener { snap ->
             @Suppress("UNCHECKED_CAST")
@@ -636,41 +801,36 @@ object WebRtcScreenHost {
 
             rtcExecutor.execute {
                 try {
-                    if (peerConnection !== createdPc) return@execute
+                    if (peers[sessionId] !== peer) return@execute
                     val offerVideoCount = Regex("^m=video", RegexOption.MULTILINE).findAll(offerSdp).count()
                     val offerHasAudio = Regex("^m=audio", RegexOption.MULTILINE).containsMatchIn(offerSdp)
 
                     val needCamSlot = if (isCallOnly || isCameraLive) (offerVideoCount >= 1) else (offerVideoCount >= 2)
                     if (sessionUseCam && needCamSlot) {
-                        val camSess = LiveCameraSession()
-                        val camTrack = camSess.start(ctx, sessionCamFront)
+                        val camTrack = ensureHostCamTrack(ctx, sessionCamFront)
                         if (camTrack != null) {
-                            hostCamSession = camSess
-                            lastCamError = null
+                            peer.hasCam = true
                             val streamTag = if (isCameraLive) "ld_livecam" else "ld_hcam"
-                            camSender = pc.addTrack(camTrack, listOf(streamTag))
-                            camSender?.let { applyCameraBitrate(it, if (isCameraLive || isCallOnly) 2_200_000 else 900_000) }
-                        } else {
-                            lastCamError = camSess.lastError
-                            if (isCameraLive) {
-                                sessionRef.set(mapOf("status" to "error", "error" to "カメラ起動失敗: ${camSess.lastError ?: "不明"}"), SetOptions.merge())
-                                closePeerOnlyInternal()
-                                return@execute
-                            }
+                            peer.camSender = pc.addTrack(camTrack, listOf(streamTag))
+                            peer.camSender?.let { applyCameraBitrate(it, if (isCameraLive || isCallOnly) 2_200_000 else 900_000) }
+                        } else if (isCameraLive) {
+                            sessionRef.set(mapOf("status" to "error", "error" to "カメラ起動失敗: ${lastCamError ?: "不明"}"), SetOptions.merge())
+                            closeSinglePeerInternal(sessionId, notifyEnd = true)
+                            return@execute
                         }
                     }
 
                     val voiceSessionActive = !isCameraLive && offerHasAudio && !extCall && (isCallOnly || wantVoice || sessionUseMic)
-                    ownVoiceActive = voiceSessionActive
-                    CallStateGuard.applySpeakerIfVoiceCall(ctx, voiceSessionActive, extCall)
-
-                    if (voiceSessionActive && sessionUseMic) {
-                        val src = factory.createAudioSource(MediaConstraints())
-                        val aTrack = factory.createAudioTrack("ld_host_mic", src)
-                        aTrack.setEnabled(true)
-                        hostAudioSource = src
-                        hostAudioTrack = aTrack
-                        pc.addTrack(aTrack, listOf("ld_haudio"))
+                    if (voiceSessionActive) {
+                        peer.hasVoice = true
+                        ownVoiceActive = true
+                        CallStateGuard.applySpeakerIfVoiceCall(ctx, true, extCall)
+                        if (sessionUseMic) {
+                            val aTrack = ensureHostAudioTrack(ctx)
+                            if (aTrack != null) {
+                                peer.audioSender = pc.addTrack(aTrack, listOf("ld_haudio"))
+                            }
+                        }
                     }
                     onHostUiUpdate?.invoke()
 
@@ -678,25 +838,26 @@ object WebRtcScreenHost {
                         sdpObserver(
                             onSetOk = {
                                 rtcExecutor.execute {
-                                    if (peerConnection !== createdPc) return@execute
+                                    if (peers[sessionId] !== peer) return@execute
                                     pc.createAnswer(
                                         sdpObserver(
                                             onCreateOk = { ans ->
                                                 rtcExecutor.execute {
-                                                    if (peerConnection !== createdPc) return@execute
+                                                    if (peers[sessionId] !== peer) return@execute
                                                     val finalSdp = if (isScreenMode) injectFirstVideoBitrateSdp(ans.description, curMaxBitrateBps / 1000) else ans.description
                                                     val boostedAns = SessionDescription(ans.type, finalSdp)
                                                     pc.setLocalDescription(
                                                         sdpObserver(
                                                             onSetOk = {
                                                                 rtcExecutor.execute {
-                                                                    if (peerConnection !== createdPc) return@execute
-                                                                    if (isScreenMode) applyScreenBitrateToSender()
+                                                                    if (peers[sessionId] !== peer) return@execute
+                                                                    if (isScreenMode) applyScreenBitrateToSender(peer.screenSender)
                                                                     sessionRef.set(
                                                                         mapOf(
                                                                             "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
                                                                             "status" to "answered",
                                                                             "hostFrames" to (capturer?.capturedFrameCount ?: 0L),
+                                                                            "viewerCount" to peers.size,
                                                                             "updatedAt" to FieldValue.serverTimestamp()
                                                                         ),
                                                                         SetOptions.merge()
@@ -725,7 +886,7 @@ object WebRtcScreenHost {
             }
         }
 
-        viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
+        peer.viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
             val added = snaps?.documentChanges?.filter { it.type == DocumentChange.Type.ADDED }?.mapNotNull { dc ->
                 val d = dc.document
                 val mid = d.getString("sdpMid") ?: return@mapNotNull null
@@ -736,7 +897,7 @@ object WebRtcScreenHost {
             if (added.isNotEmpty()) {
                 rtcExecutor.execute {
                     try {
-                        if (peerConnection !== createdPc) return@execute
+                        if (peers[sessionId] !== peer) return@execute
                         added.forEach { pc.addIceCandidate(it) }
                     } catch (_: Throwable) {}
                 }
@@ -744,24 +905,33 @@ object WebRtcScreenHost {
         }
     }
 
-    private fun sendControlToViewer(json: JSONObject) {
+    private fun sendControlToPeer(peer: ViewerPeer, json: JSONObject) {
         try {
-            val dc = controlChannel ?: return
+            val dc = peer.controlChannel ?: return
             if (dc.state() != DataChannel.State.OPEN) return
             dc.send(DataChannel.Buffer(ByteBuffer.wrap(json.toString().toByteArray(Charsets.UTF_8)), false))
         } catch (_: Throwable) {}
     }
 
-    private fun handleControlJson(ctx: Context, raw: String) {
+    private fun broadcastControl(json: JSONObject) {
+        for (p in peers.values) {
+            sendControlToPeer(p, json)
+        }
+    }
+
+    private fun handleControlJson(ctx: Context, peer: ViewerPeer, raw: String) {
         try {
             val j = JSONObject(raw)
             when (j.optString("type")) {
-                "bye" -> rtcExecutor.execute { closePeerOnlyInternal() }
+                "bye" -> rtcExecutor.execute { closeSinglePeerInternal(peer.sessionId, notifyEnd = true) }
                 "cam_flip" -> rtcExecutor.execute { hostCamSession?.switchCamera() }
-                "bgm_pref" -> { viewerWantsBgm = j.optBoolean("enabled", true) }
+                "bgm_pref" -> {
+                    peer.wantsBgm = j.optBoolean("enabled", true)
+                    rtcExecutor.execute { refreshBgmChannelsSnapshot() }
+                }
                 "viewer_cam" -> {
-                    viewerCamActive = j.optBoolean("enabled", false)
-                    onHostUiUpdate?.invoke()
+                    if (!j.optBoolean("enabled", false)) peer.remoteCamTrack = null
+                    rtcExecutor.execute { refreshActiveSummary(notifyAlert = false) }
                 }
                 "tap" -> {
                     if (hostAllowRemoteControl) {
@@ -802,49 +972,34 @@ object WebRtcScreenHost {
         } catch (_: Throwable) {}
     }
 
-    private fun closePeerOnlyInternal(notifyEnd: Boolean = true) {
-        val wasActive = isSessionActive
-        val prevViewer = activeViewerName
-        val prevMode = activeSessionMode
-        val prevViewOnly = activeViewOnly
-        val prevUid = activeUid
-
-        viewerCandListener?.remove(); viewerCandListener = null
-        val oldCtrl = controlChannel; controlChannel = null
-        val oldBgm = bgmChannel; bgmChannel = null
+    private fun closeSinglePeerInternal(sessionId: String, notifyEnd: Boolean) {
+        val peer = peers.remove(sessionId) ?: return
+        peer.viewerCandListener?.remove(); peer.viewerCandListener = null
+        val oldCtrl = peer.controlChannel; peer.controlChannel = null
+        val oldBgm = peer.bgmChannel; peer.bgmChannel = null
+        refreshBgmChannelsSnapshot()
         try { oldCtrl?.close() } catch (_: Throwable) {}
         try { oldBgm?.close() } catch (_: Throwable) {}
-        activeSessionRef = null
-        activeSessionId = ""
-        screenSender = null; camSender = null
-        viewerCamActive = false; remoteViewerCamTrack = null
-
-        val wasVoice = ownVoiceActive
-        ownVoiceActive = false
-        if (wasVoice) CallStateGuard.markOwnVoiceEnded()
-
-        isSessionActive = false
-        activeViewerName = ""
-        activeSessionMode = ""
-        activeViewOnly = false
-
-        hostCamSession?.stop(); hostCamSession = null
-        try { hostAudioTrack?.dispose() } catch (_: Throwable) {}
-        try { hostAudioSource?.dispose() } catch (_: Throwable) {}
-        hostAudioTrack = null; hostAudioSource = null
-        val oldPc = peerConnection; peerConnection = null
+        peer.screenSender = null; peer.camSender = null; peer.audioSender = null
+        peer.remoteCamTrack = null
+        val oldPc = peer.pc; peer.pc = null
         try { oldPc?.close() } catch (_: Throwable) {}
-        appCtx?.let { CallStateGuard.applySpeakerIfVoiceCall(it, false, CallStateGuard.isExternalCallActive(it, false)) }
 
-        if (notifyEnd && wasActive) {
-            appCtx?.let { ctx ->
-                if (prevUid.isNotEmpty()) {
-                    AccessSecurityManager.logAccess(ctx, prevUid, prevViewer, "${modeLabelForLog(prevMode, prevViewOnly)} (終了)", "end")
-                }
+        appCtx?.let { ctx ->
+            cleanupUnusedHostMedia(ctx)
+            if (notifyEnd && peer.uid.isNotEmpty()) {
+                AccessSecurityManager.logAccess(ctx, peer.uid, peer.viewerName, "${modeLabelForLog(peer.sessionMode, peer.viewOnly)} (終了)", "end")
             }
-            onAccessStateChanged?.invoke(false, prevViewer, prevMode, false)
         }
-        onHostUiUpdate?.invoke()
+        if (peers.values.any { it.sessionMode == "screen" }) {
+            applyStreamConfigForCurrentViewers()
+        }
+        refreshActiveSummary(notifyAlert = notifyEnd, endedViewer = peer.viewerName, endedMode = peer.sessionMode)
+    }
+
+    private fun closeAllPeersInternal(notifyEnd: Boolean = true) {
+        val ids = peers.keys.toList()
+        ids.forEach { closeSinglePeerInternal(it, notifyEnd) }
     }
 
     fun stopCapture() {
@@ -853,7 +1008,7 @@ object WebRtcScreenHost {
 
     private fun stopCaptureInternal() {
         isCapturing = false
-        closePeerOnlyInternal()
+        closeAllPeersInternal(notifyEnd = true)
         bgmSender?.stop(); bgmSender = null
         try { capturer?.stopCapture() } catch (_: Throwable) {}
         try { capturer?.dispose() } catch (_: Throwable) {}

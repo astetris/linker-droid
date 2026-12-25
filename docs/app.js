@@ -36,7 +36,7 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.6.5&fix=2").then((reg) => {
+  navigator.serviceWorker.register("./sw.js?v=1.6.6").then((reg) => {
     try { reg.update(); } catch {}
   }).catch(() => {});
 }
@@ -85,7 +85,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.6.5";
+let sharedLatestVersion = "1.6.6";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
@@ -96,7 +96,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.6.5", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.6.6", adminPassHash: "" };
 let adminUnlocked = false;
 let volLockUntil = 0;
 
@@ -271,7 +271,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.5"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.6.6"}`;
   }
 }
 
@@ -297,7 +297,7 @@ function renderDeviceGate() {
     card.className = "device-card";
     const lockBadge = d.accessPassEnabled ? `<span class="badge" style="color:var(--warn)">🔒 パスワード保護</span>` : `<span class="badge">🔓 パスなし</span>`;
     const shareBadge = d.screenSharing ? `<span class="badge" style="color:var(--success)">🖥️ 共有ON</span>` : "";
-    const viewBadge = d.isBeingViewed ? `<span class="badge" style="color:var(--danger)">🔴 アクセス中</span>` : "";
+    const viewBadge = d.isBeingViewed ? `<span class="badge" style="color:var(--danger)">🔴 ${d.activeViewerCount > 1 ? d.activeViewerCount + "人閲覧中" : "アクセス中"}</span>` : "";
     card.innerHTML = `
       <div style="font-weight:800;font-size:1rem"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(d.name || d.model)}</div>
       <div class="muted mt">🔋 ${d.battery ?? "--"}% ・ v${escapeHtml(d.appVersion || "1.0")} ・ ${isOnline(d) ? "オンライン" : "オフライン"}</div>
@@ -394,7 +394,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.5";
+  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.6.6";
   $("adminNewAccessPassInput").value = "";
   $("adminNewPassInput").value = "";
   renderAdminDevices();
@@ -436,7 +436,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser) return showToast("ログインしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.6.5";
+    const verVal = $("adminVersionInput").value.trim() || "1.6.6";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) {
@@ -543,7 +543,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.6.5";
+      sharedLatestVersion = s.latestVersion || "1.6.6";
     } else {
       sharedAccessPassHash = "";
       sharedAdminPassHash = "";

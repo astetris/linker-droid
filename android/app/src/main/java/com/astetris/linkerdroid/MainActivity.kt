@@ -454,11 +454,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 val curNotice = snap.getString("notice") ?: ""
-                val curVer = snap.getString("latestVersion") ?: "1.6.5"
+                val curVer = snap.getString("latestVersion") ?: "1.6.6"
                 showAdminAuthPrompt(expectedHash, curNotice, curVer)
             }
             .addOnFailureListener {
-                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.5")
+                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.6.6")
             }
     }
 
@@ -567,7 +567,7 @@ class MainActivity : AppCompatActivity() {
                 val uid = auth.currentUser?.uid ?: return@setPositiveButton toast("ログインしてください")
                 val secMap = mutableMapOf<String, Any>(
                     "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.5" },
+                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.6.6" },
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 val nAdmin = newAdminPassEdit.text.toString().trim()
@@ -793,7 +793,7 @@ class MainActivity : AppCompatActivity() {
                     isBeingViewed = d.getBoolean("isBeingViewed") == true,
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.6.5"
+                    appVersion = d.getString("appVersion") ?: "1.6.6"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -943,7 +943,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.5" } catch (_: Exception) { "1.6.5" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.6.6" } catch (_: Exception) { "1.6.6" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

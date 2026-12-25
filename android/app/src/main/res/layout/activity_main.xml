@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.5 全設定永続化・機種毎保存"
+            android:text="LinkerDroid v1.6.6 複数人同時画面共有対応"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 

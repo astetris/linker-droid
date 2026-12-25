@@ -29,7 +29,7 @@ class SystemAudioSender {
     fun start(
         context: Context,
         projection: MediaProjection,
-        channelProvider: () -> DataChannel?,
+        channelsProvider: () -> List<DataChannel>,
         shouldSend: () -> Boolean
     ) {
         stop()
@@ -76,9 +76,8 @@ class SystemAudioSender {
                     try {
                         val read = rec.read(buf, 0, buf.size)
                         if (read <= 0 || !shouldSend()) continue
-                        val dc = channelProvider() ?: continue
-                        if (dc.state() != DataChannel.State.OPEN) continue
-                        if (dc.bufferedAmount() > 32768L) continue
+                        val channels = channelsProvider()
+                        if (channels.isEmpty()) continue
 
                         var hasSound = false
                         var i = 0
@@ -92,10 +91,14 @@ class SystemAudioSender {
                         if (!hasSound) continue
 
                         val payload = if (read == buf.size) buf.copyOf() else buf.copyOf(read)
-                        dc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
-                    } catch (_: Throwable) {
-                        // DataChannel破棄タイミングの競合や一時エラーを安全に吸収
-                    }
+                        for (dc in channels) {
+                            try {
+                                if (dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() <= 32768L) {
+                                    dc.send(DataChannel.Buffer(ByteBuffer.wrap(payload), true))
+                                }
+                            } catch (_: Throwable) {}
+                        }
+                    } catch (_: Throwable) {}
                 }
             }, "LinkerBgmCap").apply { start() }
         } catch (_: Throwable) {

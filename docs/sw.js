@@ -1,4 +1,4 @@
-const CACHE_NAME = 'linkerdroid-web-v1.6.5-fix2';
+const CACHE_NAME = 'linkerdroid-web-v1.6.6';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {
   e.waitUntil(
