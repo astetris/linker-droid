@@ -810,7 +810,7 @@ class LinkerService : Service() {
                     val mb = File(ai.sourceDir).length() / (1024.0 * 1024.0)
                     mapOf("name" to pm.getApplicationLabel(ai).toString(), "pkg" to ai.packageName, "ver" to (pi.versionName ?: ""), "sizeMb" to String.format(Locale.US, "%.1f", mb))
                 } catch (_: Exception) { null }
-            }.sortedBy { (it["name"] as String).lowercase() }.take(150)
+            }.sortedBy { ((it["name"] as? String) ?: "").lowercase() }.take(150)
         db.collection("users").document(uid).collection("devices").document(deviceId).collection("meta").document("apps")
             .set(mapOf("items" to list, "updatedAt" to FieldValue.serverTimestamp()))
     }
