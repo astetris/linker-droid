@@ -1185,7 +1185,7 @@ class MainActivity : AppCompatActivity() {
             .collection("meta").document("apps").get()
             .addOnSuccessListener { snap ->
                 @Suppress("UNCHECKED_CAST")
-                val items: List> = (snap.get("items") as? List>).orEmpty()
+                val items: List<Map<String, Any>> = (snap.get("items") as? List<Map<String, Any>>).orEmpty()
                 if (items.isEmpty()) {
                     AlertDialog.Builder(this)
                         .setTitle("🚀 アプリ一覧が未取得です")
