@@ -1195,18 +1195,25 @@ class MainActivity : AppCompatActivity() {
                         .show()
                     return@addOnSuccessListener
                 }
-                val labels = items.map { item: Map<String, Any> -> "${it["name"] ?: it["pkg"]} (${it["pkg"]})" }.toTypedArray()
-                AlertDialog.Builder(this)
-                    .setTitle("🚀 相手スマホで起動するアプリを選択")
-                    .setItems(labels) { _, idx: Int ->
-                        val pkg = items[idx]["pkg"] as? String ?: return@setItems
-                        val name = items[idx]["name"] as? String ?: pkg
-                        sendToTarget("launch_app", mapOf("pkg" to pkg))
-                        toast("🚀 $name を起動送信しました")
-                    }
-                    .setNeutralButton("🔄 一覧を更新") { _, _ -> sendToTarget("sync_apps"); toast("更新リクエスト送信") }
-                    .setNegativeButton("閉じる", null)
-                    .show()
+                val labels: Array<String> = items.map { entry: Map<String, Any> ->
+    val n = (entry["name"] as? String) ?: ((entry["pkg"] as? String) ?: "")
+    val p = (entry["pkg"] as? String) ?: ""
+    "$n ($p)"
+}.toTypedArray()
+AlertDialog.Builder(this)
+    .setTitle("🚀 相手スマホで起動するアプリを選択")
+    .setItems(labels) { _, idx: Int ->
+        val pkg = items[idx]["pkg"] as? String ?: return@setItems
+        val name = (items[idx]["name"] as? String) ?: pkg
+        sendToTarget("launch_app", mapOf("pkg" to pkg))
+        toast("🚀 $name を起動送信しました")
+    }
+    .setNeutralButton("🔄 一覧を更新") { _, _: Int ->
+        sendToTarget("sync_apps")
+        toast("更新リクエスト送信")
+    }
+    .setNegativeButton("閉じる", null)
+    .show()
             }
             .addOnFailureListener { e -> toast("取得失敗: ${e.message}") }
     }
