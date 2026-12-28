@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.4 招待リンク名・管理者端末削除・履歴管理"
+            android:text="LinkerDroid v1.7.5 自分ポインター・招待リンク名・管理者端末削除"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -171,6 +171,10 @@
                     </LinearLayout>
 
                     <Button android:id="@+id/btnStopAlarm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#F43F5E" android:text="🔕 アラーム・ライトを停止" android:textColor="#FFFFFF" />
+
+                    <Button android:id="@+id/btnToggleLocalPointer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#0284C7" android:text="🎯 自分を見る専（レーザーポインター）ON" android:textColor="#FFFFFF" android:textStyle="bold" />
+                    <Switch android:id="@+id/swFloatingPointerIcon" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:checked="false" android:text="🎈 画面端にワンタップ切替ボタンを表示" android:textColor="#E2E8F0" android:textSize="13sp" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="2dp" android:text="※自分のタッチは赤いレーザーのみ・相手操作は継続／音量↑↓同時押しでも解除" android:textColor="#94A3B8" android:textSize="11sp" />
                 </LinearLayout>
 
                 <!-- 端末ニックネーム＆ログイン中端末一覧カード（管理者モードON時は強制ログアウトボタンも表示） -->

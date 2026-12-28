@@ -70,6 +70,7 @@ class LinkerService : Service() {
         const val ACTION_TOGGLE_BGM = "com.astetris.linkerdroid.TOGGLE_BGM"
         const val ACTION_TOGGLE_PASS = "com.astetris.linkerdroid.TOGGLE_PASS"
         const val ACTION_TOGGLE_PRIVACY = "com.astetris.linkerdroid.TOGGLE_PRIVACY"
+        const val ACTION_TOGGLE_LOCAL_POINTER = "com.astetris.linkerdroid.TOGGLE_LOCAL_POINTER"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
@@ -136,6 +137,10 @@ class LinkerService : Service() {
             }
         }
 
+        LinkerAccessibilityService.onLocalPointerStateChanged = { _, _ ->
+            updateSingleNotification(false)
+        }
+
         WebRtcScreenHost.onAccessStateChanged = { active, viewerName, mode, viewOnly ->
             if (active) {
                 clearDisconnectBanner()
@@ -198,6 +203,7 @@ class LinkerService : Service() {
         val bgmOn = WebRtcScreenHost.hostBgmEnabled
         val passOn = AccessSecurityManager.isAccessPassEnabled(this)
         val privOn = WebRtcScreenHost.privacyMode
+        val localPtrOn = LinkerAccessibilityService.localPointerMode
 
         val remoteBtnLabel = if (remoteAllowed) "👀 見る専へ" else "👆 操作許可"
         val remotePi = serviceActionIntent(31, ACTION_TOGGLE_REMOTE)
@@ -207,9 +213,12 @@ class LinkerService : Service() {
         val passPi = serviceActionIntent(33, ACTION_TOGGLE_PASS)
         val privBtnLabel = if (privOn) "👁️ 画面表示" else "🙈 画面隠す"
         val privPi = serviceActionIntent(34, ACTION_TOGGLE_PRIVACY)
+        val localPtrBtnLabel = if (localPtrOn) "🔓 ポインター解除" else "🎯 自分ポインター"
+        val localPtrPi = serviceActionIntent(35, ACTION_TOGGLE_LOCAL_POINTER)
 
+        val localPtrTag = if (localPtrOn) "🎯自分ポインター | " else ""
         val privTag = if (privOn) "🙈隠し中 | " else ""
-        val stateLine = "$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
+        val stateLine = "$localPtrTag$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
 
         val discTitle = disconnectBannerTitle
         val discBody = disconnectBannerBody
@@ -222,7 +231,7 @@ class LinkerService : Service() {
                 .setOnlyAlertOnce(!alertMode)
                 .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
-                .addAction(0, remoteBtnLabel, remotePi)
+                .addAction(0, localPtrBtnLabel, localPtrPi)
             if (WebRtcScreenHost.isSessionActive) {
                 b.addAction(0, privBtnLabel, privPi)
                 b.addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
@@ -230,8 +239,8 @@ class LinkerService : Service() {
                 b.addAction(0, privBtnLabel, privPi)
                 b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
             } else {
+                b.addAction(0, remoteBtnLabel, remotePi)
                 b.addAction(0, passBtnLabel, passPi)
-                b.addAction(0, bgmBtnLabel, bgmPi)
             }
             return b.build()
         }
@@ -248,8 +257,8 @@ class LinkerService : Service() {
                 .setOnlyAlertOnce(!alertMode)
                 .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
+                .addAction(0, localPtrBtnLabel, localPtrPi)
                 .addAction(0, privBtnLabel, privPi)
-                .addAction(0, remoteBtnLabel, remotePi)
                 .addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
                 .build()
         }
@@ -266,14 +275,14 @@ class LinkerService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, remoteBtnLabel, remotePi)
+            .addAction(0, localPtrBtnLabel, localPtrPi)
 
         if (WebRtcScreenHost.isCapturing) {
             b.addAction(0, privBtnLabel, privPi)
             b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
         } else {
+            b.addAction(0, remoteBtnLabel, remotePi)
             b.addAction(0, passBtnLabel, passPi)
-            b.addAction(0, bgmBtnLabel, bgmPi)
         }
         return b.build()
     }
@@ -331,6 +340,16 @@ class LinkerService : Service() {
                 updateSingleNotification(false)
                 pushNow(user.uid)
                 mainHandler.post { Toast.makeText(this, if (next) "🙈 プライバシー隠しをONにしました（画面・BGM一時非表示）" else "👁️ プライバシー隠しを解除しました", Toast.LENGTH_SHORT).show() }
+                return START_STICKY
+            }
+            ACTION_TOGGLE_LOCAL_POINTER -> {
+                val svc = LinkerAccessibilityService.instance
+                if (svc == null) {
+                    mainHandler.post { Toast.makeText(this, "先にユーザー補助（リンカードロイド遠隔操作）をONにしてください", Toast.LENGTH_LONG).show() }
+                } else {
+                    svc.toggleLocalPointerMode("通知バー")
+                }
+                updateSingleNotification(false)
                 return START_STICKY
             }
             ACTION_REFRESH_FGS -> {
@@ -881,6 +900,7 @@ class LinkerService : Service() {
         clearDisconnectBanner()
         fgSyncJob?.cancel()
         LinkerAccessibilityService.onForegroundChanged = null
+        LinkerAccessibilityService.onLocalPointerStateChanged = null
         WebRtcScreenHost.onAccessStateChanged = null
         WebRtcScreenHost.onViewerDisconnected = null
         WebRtcScreenHost.stopCapture()

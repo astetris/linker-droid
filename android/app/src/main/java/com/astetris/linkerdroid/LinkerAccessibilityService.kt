@@ -18,6 +18,19 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.RectF
+import android.os.SystemClock
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.widget.Toast
+import androidx.core.content.ContextCompat
+import kotlin.math.hypot
 
 class LinkerAccessibilityService : AccessibilityService() {
 
@@ -27,6 +40,22 @@ class LinkerAccessibilityService : AccessibilityService() {
         @Volatile var currentAppName: String = ""
         @Volatile var currentBrowserUrl: String = ""
         var onForegroundChanged: (() -> Unit)? = null
+        @Volatile var localPointerMode: Boolean = false
+        @Volatile var floatingButtonEnabled: Boolean = false
+        var onLocalPointerStateChanged: ((Boolean, Boolean) -> Unit)? = null
+
+        private const val PREF_PTR = "linkerdroid_local_pointer"
+        private const val KEY_FLOATING_ENABLED = "floating_btn_enabled"
+
+        fun isFloatingEnabledPref(ctx: Context): Boolean =
+            ctx.applicationContext.getSharedPreferences(PREF_PTR, Context.MODE_PRIVATE)
+                .getBoolean(KEY_FLOATING_ENABLED, false)
+
+        fun saveFloatingEnabledPref(ctx: Context, enabled: Boolean) {
+            ctx.applicationContext.getSharedPreferences(PREF_PTR, Context.MODE_PRIVATE).edit()
+                .putBoolean(KEY_FLOATING_ENABLED, enabled)
+                .apply()
+        }
 
         private val BROWSER_URL_IDS = mapOf(
             "com.android.chrome" to "com.android.chrome:id/url_bar",
@@ -47,10 +76,46 @@ class LinkerAccessibilityService : AccessibilityService() {
     private var pointerView: LaserPointerOverlayView? = null
     private var hidePointerRunnable: Runnable? = null
     private var lastUrlScanAt = 0L
+    private var localOverlayView: LocalLaserPointerView? = null
+    private var localOverlayLp: WindowManager.LayoutParams? = null
+    private var floatingView: FloatingPointerToggleView? = null
+    private var floatingLp: WindowManager.LayoutParams? = null
+    private var remoteGestureDepth = 0
+
+    private var volUpPressed = false
+    private var volDownPressed = false
+    private var volUpDownAt = 0L
+    private var volDownDownAt = 0L
+    private var comboHandled = false
+    private var screenOffRegistered = false
+
+    private val screenOffReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_SCREEN_OFF && localPointerMode) {
+                setLocalPointerMode(false, "画面OFFにより自動解除")
+            }
+        }
+    }
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        floatingButtonEnabled = isFloatingEnabledPref(this)
+        if (!screenOffRegistered) {
+            try {
+                ContextCompat.registerReceiver(
+                    this,
+                    screenOffReceiver,
+                    IntentFilter(Intent.ACTION_SCREEN_OFF),
+                    ContextCompat.RECEIVER_NOT_EXPORTED
+                )
+                screenOffRegistered = true
+            } catch (_: Throwable) {}
+        }
+        mainHandler.post {
+            if (floatingButtonEnabled) updateFloatingButtonOverlay()
+            notifyPointerStateChanged()
+        }
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -86,9 +151,55 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onKeyEvent(event: KeyEvent?): Boolean {
+        val ev = event ?: return super.onKeyEvent(event)
+        val code = ev.keyCode
+        if (code != KeyEvent.KEYCODE_VOLUME_UP && code != KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return super.onKeyEvent(ev)
+        }
+        val now = SystemClock.uptimeMillis()
+        if (volUpPressed && now - volUpDownAt > 1800L) volUpPressed = false
+        if (volDownPressed && now - volDownDownAt > 1800L) volDownPressed = false
+
+        when (ev.action) {
+            KeyEvent.ACTION_DOWN -> {
+                if (code == KeyEvent.KEYCODE_VOLUME_UP) {
+                    if (!volUpPressed) volUpDownAt = now
+                    volUpPressed = true
+                } else {
+                    if (!volDownPressed) volDownDownAt = now
+                    volDownPressed = true
+                }
+                if (localPointerMode && volUpPressed && volDownPressed && !comboHandled) {
+                    comboHandled = true
+                    setLocalPointerMode(false, "音量上下同時押しで解除しました")
+                    return true
+                }
+                if (localPointerMode && comboHandled) return true
+            }
+            KeyEvent.ACTION_UP -> {
+                if (code == KeyEvent.KEYCODE_VOLUME_UP) volUpPressed = false
+                if (code == KeyEvent.KEYCODE_VOLUME_DOWN) volDownPressed = false
+                if (!volUpPressed && !volDownPressed && comboHandled) {
+                    comboHandled = false
+                    return true
+                }
+            }
+        }
+        return super.onKeyEvent(ev)
+    }
+
     override fun onDestroy() {
+        if (screenOffRegistered) {
+            try { unregisterReceiver(screenOffReceiver) } catch (_: Throwable) {}
+            screenOffRegistered = false
+        }
         removePointerOverlay()
+        removeLocalPointerOverlay()
+        removeFloatingButtonOverlay()
+        localPointerMode = false
         if (instance === this) instance = null
+        notifyPointerStateChanged()
         super.onDestroy()
     }
 
@@ -167,7 +278,7 @@ class LinkerAccessibilityService : AccessibilityService() {
         val gesture = GestureDescription.Builder()
             .addStroke(GestureDescription.StrokeDescription(path, 0L, 45L))
             .build()
-        mainHandler.post { try { dispatchGesture(gesture, null, null) } catch (_: Throwable) {} }
+        dispatchRemoteGesture(gesture, 380L)
     }
 
     fun performSwipe(rx1: Float, ry1: Float, rx2: Float, ry2: Float, duration: Long = 220L) {
@@ -177,10 +288,11 @@ class LinkerAccessibilityService : AccessibilityService() {
         val x2 = (rx2.coerceIn(0f, 1f) * w).coerceIn(1f, w - 1f)
         val y2 = (ry2.coerceIn(0f, 1f) * h).coerceIn(1f, h - 1f)
         val path = Path().apply { moveTo(x1, y1); lineTo(x2, y2) }
+        val safeDur = duration.coerceIn(60L, 1200L)
         val gesture = GestureDescription.Builder()
-            .addStroke(GestureDescription.StrokeDescription(path, 0L, duration.coerceIn(60L, 1200L)))
+            .addStroke(GestureDescription.StrokeDescription(path, 0L, safeDur))
             .build()
-        mainHandler.post { try { dispatchGesture(gesture, null, null) } catch (_: Throwable) {} }
+        dispatchRemoteGesture(gesture, safeDur + 420L)
     }
 
     fun performNav(action: String) {
@@ -308,4 +420,442 @@ class LinkerAccessibilityService : AccessibilityService() {
             }
         }
     }
+
+    private fun notifyPointerStateChanged() {
+        val ptr = localPointerMode
+        val flt = floatingButtonEnabled
+        mainHandler.post {
+            floatingView?.invalidate()
+            try { onLocalPointerStateChanged?.invoke(ptr, flt) } catch (_: Throwable) {}
+            try { WebRtcScreenHost.onHostUiUpdate?.invoke() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun vibratePointerFeedback(ms: Long) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vm = getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
+                vm.defaultVibrator.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+            } else {
+                @Suppress("DEPRECATION")
+                val v = getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    v.vibrate(VibrationEffect.createOneShot(ms, VibrationEffect.DEFAULT_AMPLITUDE))
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.vibrate(ms)
+                }
+            }
+        } catch (_: Throwable) {}
+    }
+
+    fun toggleLocalPointerMode(sourceLabel: String = "") {
+        val next = !localPointerMode
+        val msg = if (next) {
+            "🎯 自分ポインターON（音量↑↓同時押しでも解除）"
+        } else {
+            if (sourceLabel.isNotEmpty()) "🔓 自分ポインター解除（$sourceLabel）" else "🔓 自分ポインター解除"
+        }
+        setLocalPointerMode(next, msg)
+    }
+
+    fun setLocalPointerMode(enabled: Boolean, toastMsg: String? = null) {
+        mainHandler.post {
+            if (localPointerMode == enabled) {
+                if (enabled && localOverlayView == null) showLocalPointerOverlay()
+                notifyPointerStateChanged()
+                return@post
+            }
+            localPointerMode = enabled
+            remoteGestureDepth = 0
+            if (enabled) {
+                showLocalPointerOverlay()
+                // フローティングアイコンが常に最前面に来るよう再配置
+                if (floatingButtonEnabled) {
+                    removeFloatingButtonOverlay()
+                    updateFloatingButtonOverlay()
+                }
+                vibratePointerFeedback(55L)
+            } else {
+                removeLocalPointerOverlay()
+                vibratePointerFeedback(95L)
+            }
+            if (!toastMsg.isNullOrBlank()) {
+                Toast.makeText(this, toastMsg, Toast.LENGTH_SHORT).show()
+            }
+            notifyPointerStateChanged()
+        }
+    }
+
+    fun setFloatingButtonEnabled(enabled: Boolean) {
+        floatingButtonEnabled = enabled
+        saveFloatingEnabledPref(this, enabled)
+        mainHandler.post {
+            if (enabled) {
+                updateFloatingButtonOverlay()
+            } else {
+                removeFloatingButtonOverlay()
+            }
+            notifyPointerStateChanged()
+        }
+    }
+
+    private fun showLocalPointerOverlay() {
+        if (localOverlayView != null) return
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val v = LocalLaserPointerView(this)
+            val lp = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply { gravity = Gravity.TOP or Gravity.START }
+            wm.addView(v, lp)
+            localOverlayView = v
+            localOverlayLp = lp
+        } catch (_: Throwable) {
+            localPointerMode = false
+        }
+    }
+
+    private fun removeLocalPointerOverlay() {
+        val v = localOverlayView ?: return
+        localOverlayView = null
+        localOverlayLp = null
+        try {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+        } catch (_: Throwable) {}
+    }
+
+    private fun updateFloatingButtonOverlay() {
+        if (!floatingButtonEnabled) return
+        if (floatingView != null) {
+            floatingView?.invalidate()
+            return
+        }
+        try {
+            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            val density = resources.displayMetrics.density
+            val sizePx = (52f * density).toInt().coerceAtLeast(96)
+            val marginPx = (12f * density).toInt()
+            val (w, h) = screenSize()
+            val lp = WindowManager.LayoutParams(
+                sizePx,
+                sizePx,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+                x = (w.toInt() - sizePx - marginPx).coerceAtLeast(0)
+                y = (h * 0.42f).toInt().coerceAtLeast(140)
+            }
+            val v = FloatingPointerToggleView(
+                ctx = this,
+                lp = lp,
+                wm = wm,
+                screenBounds = { screenSize() },
+                isActive = { localPointerMode },
+                onTap = { toggleLocalPointerMode("フローティング") }
+            )
+            wm.addView(v, lp)
+            floatingView = v
+            floatingLp = lp
+        } catch (_: Throwable) {}
+    }
+
+    private fun removeFloatingButtonOverlay() {
+        val v = floatingView ?: return
+        floatingView = null
+        floatingLp = null
+        try {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
+        } catch (_: Throwable) {}
+    }
+
+    private fun setOverlaysPassThrough(passThrough: Boolean) {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+        val newFlags = if (passThrough) {
+            baseFlags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        } else {
+            baseFlags
+        }
+        val lv = localOverlayView
+        val llp = localOverlayLp
+        if (lv != null && llp != null && llp.flags != newFlags) {
+            llp.flags = newFlags
+            try { wm.updateViewLayout(lv, llp) } catch (_: Throwable) {}
+        }
+        val fv = floatingView
+        val flp = floatingLp
+        if (fv != null && flp != null && flp.flags != newFlags) {
+            flp.flags = newFlags
+            try { wm.updateViewLayout(fv, flp) } catch (_: Throwable) {}
+        }
+    }
+
+    private fun dispatchRemoteGesture(gesture: GestureDescription, fallbackMs: Long) {
+        mainHandler.post {
+            val needPassThrough = (localPointerMode && localOverlayView != null) || (floatingView != null)
+            if (!needPassThrough) {
+                try { dispatchGesture(gesture, null, null) } catch (_: Throwable) {}
+                return@post
+            }
+            remoteGestureDepth++
+            setOverlaysPassThrough(true)
+            var finished = false
+            val restore = Runnable {
+                if (finished) return@Runnable
+                finished = true
+                remoteGestureDepth = (remoteGestureDepth - 1).coerceAtLeast(0)
+                if (remoteGestureDepth == 0) {
+                    setOverlaysPassThrough(false)
+                }
+            }
+            mainHandler.postDelayed(restore, fallbackMs)
+            mainHandler.postDelayed({
+                try {
+                    val cb = object : GestureResultCallback() {
+                        override fun onCompleted(gestureDescription: GestureDescription?) {
+                            mainHandler.post(restore)
+                        }
+                        override fun onCancelled(gestureDescription: GestureDescription?) {
+                            mainHandler.post(restore)
+                        }
+                    }
+                    val ok = dispatchGesture(gesture, cb, mainHandler)
+                    if (!ok) mainHandler.post(restore)
+                } catch (_: Throwable) {
+                    mainHandler.post(restore)
+                }
+            }, 28L)
+        }
+    }
+
+    private data class TrailPt(val x: Float, val y: Float, val timeMs: Long, val breakLine: Boolean)
+
+    private class LocalLaserPointerView(ctx: Context) : View(ctx) {
+        private val trail = ArrayList<TrailPt>(96)
+        private var isTouching = false
+        private var curX = -1f
+        private var curY = -1f
+        private val density = ctx.resources.displayMetrics.density
+
+        private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#66FF2A6D")
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * density
+        }
+        private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#B80B1120")
+            style = Paint.Style.FILL
+        }
+        private val badgeBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#CCFF2A6D")
+            style = Paint.Style.STROKE
+            strokeWidth = 1.2f * density
+        }
+        private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 11f * density
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+        private val trailGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FF2A6D")
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val trailCorePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#55FF2A6D")
+            style = Paint.Style.FILL
+        }
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.parseColor("#FFFF2A6D")
+            style = Paint.Style.STROKE
+            strokeWidth = 3f * density
+        }
+        private val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.FILL
+        }
+        private val badgeRect = RectF()
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            val now = SystemClock.uptimeMillis()
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    isTouching = true
+                    curX = event.x
+                    curY = event.y
+                    trail.add(TrailPt(curX, curY, now, true))
+                    if (trail.size > 90) trail.removeAt(0)
+                    invalidate()
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    isTouching = true
+                    curX = event.x
+                    curY = event.y
+                    trail.add(TrailPt(curX, curY, now, false))
+                    if (trail.size > 90) trail.removeAt(0)
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    isTouching = false
+                    invalidate()
+                }
+            }
+            return true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val now = SystemClock.uptimeMillis()
+            val lifeMs = 460L
+            while (trail.isNotEmpty() && now - trail[0].timeMs > lifeMs) {
+                trail.removeAt(0)
+            }
+
+            // 画面外周にうっすら枠を表示してポインターモード中と一目で分かるようにする
+            val half = framePaint.strokeWidth * 0.5f
+            canvas.drawRect(half, half, width - half, height - half, framePaint)
+
+            // 上部の小さなステータスバッジ
+            val label = "🎯 自分ポインター中（音量↑↓同時押しで解除）"
+            val tw = badgeTextPaint.measureText(label)
+            val padH = 12f * density
+            val pillH = 26f * density
+            val cx = width * 0.5f
+            val topY = 40f * density
+            badgeRect.set(cx - tw * 0.5f - padH, topY, cx + tw * 0.5f + padH, topY + pillH)
+            canvas.drawRoundRect(badgeRect, pillH * 0.5f, pillH * 0.5f, badgeBgPaint)
+            canvas.drawRoundRect(badgeRect, pillH * 0.5f, pillH * 0.5f, badgeBorderPaint)
+            val textY = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+            canvas.drawText(label, cx, textY, badgeTextPaint)
+
+            // レーザー軌跡
+            for (i in 1 until trail.size) {
+                val p0 = trail[i - 1]
+                val p1 = trail[i]
+                if (p1.breakLine) continue
+                val age = (now - p1.timeMs).coerceIn(0L, lifeMs)
+                val ratio = 1f - (age.toFloat() / lifeMs.toFloat())
+                val alpha = (ratio * 220f).toInt().coerceIn(0, 220)
+                trailGlowPaint.alpha = alpha
+                trailGlowPaint.strokeWidth = (4f + 10f * ratio) * density
+                canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailGlowPaint)
+                trailCorePaint.alpha = (ratio * 240f).toInt().coerceIn(0, 240)
+                trailCorePaint.strokeWidth = (1.5f + 3.5f * ratio) * density
+                canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailCorePaint)
+            }
+
+            // 指を置いている間のレーザー先端
+            if (isTouching && curX >= 0f && curY >= 0f) {
+                canvas.drawCircle(curX, curY, 24f * density, haloPaint)
+                canvas.drawCircle(curX, curY, 13f * density, ringPaint)
+                canvas.drawCircle(curX, curY, 5.5f * density, corePaint)
+            }
+
+            if (trail.isNotEmpty() || isTouching) {
+                postInvalidateOnAnimation()
+            }
+        }
+    }
+
+    private class FloatingPointerToggleView(
+        ctx: Context,
+        private val lp: WindowManager.LayoutParams,
+        private val wm: WindowManager,
+        private val screenBounds: () -> Pair<Float, Float>,
+        private val isActive: () -> Boolean,
+        private val onTap: () -> Unit
+    ) : View(ctx) {
+        private val density = ctx.resources.displayMetrics.density
+        private val touchSlop = 10f * density
+        private var downRawX = 0f
+        private var downRawY = 0f
+        private var startX = 0
+        private var startY = 0
+        private var dragged = false
+
+        private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 2.4f * density
+        }
+        private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+        private val subTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            textSize = 9.5f * density
+            isFakeBoldText = true
+            textAlign = Paint.Align.CENTER
+        }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    startX = lp.x
+                    startY = lp.y
+                    dragged = false
+                    return true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - downRawX
+                    val dy = event.rawY - downRawY
+                    if (!dragged && hypot(dx.toDouble(), dy.toDouble()) > touchSlop.toDouble()) {
+                        dragged = true
+                    }
+                    if (dragged) {
+                        val (sw, sh) = screenBounds()
+                        val maxX = (sw.toInt() - width).coerceAtLeast(0)
+                        val maxY = (sh.toInt() - height).coerceAtLeast(0)
+                        lp.x = (startX + dx.toInt()).coerceIn(0, maxX)
+                        lp.y = (startY + dy.toInt()).coerceIn(0, maxY)
+                        try { wm.updateViewLayout(this, lp) } catch (_: Throwable) {}
+                    }
+                    return true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!dragged) {
+                        onTap()
+                        invalidate()
+                    }
+                    return true
+                }
+            }
+            return true
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            super.onDraw(canvas)
+            val active = isActive()
+            val cx = width * 0.5f
+            val cy = height * 0.5f
+            val r = (minOf(width, height) * 0.5f) - (2.5f * density)
+
+            bgPaint.color = if (active) Color.parseColor("#E6E11D48") else Color.parseColor("#CC0F172A")
+            borderPaint.color = if (active) Color.parseColor("#FFFFFFFF") else Color.parseColor("#FF38BDF8")
+            canvas.drawCircle(cx, cy, r, bgPaint)
+            canvas.drawCircle(cx, cy, r, borderPaint)
+
+            // レーザーアイコン（中心点＋リング）
+            dotPaint.color = if (active) Color.WHITE else Color.parseColor("#FF2A6D")
+            canvas.drawCircle(cx, cy - 5f * density, 6f * density, dotPaint)
+            canvas.drawText(if (active) "ON" else "見る専", cx, cy + 12f * density, subTextPaint)
+        }
+    }
+
 }
