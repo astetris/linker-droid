@@ -115,7 +115,7 @@ object WebRtcScreenHost {
     private val db by lazy { FirebaseFirestore.getInstance() }
     private var appCtx: Context? = null
 
-    private val peers = LinkedHashMap<String, ViewerPeer>()
+    private val peers: LinkedHashMap<String, ViewerPeer> = LinkedHashMap()
     @Volatile private var activeBgmChannels: List<DataChannel> = emptyList()
 
     private var capturer: LinkerScreenCapturer? = null
@@ -164,18 +164,18 @@ object WebRtcScreenHost {
     }
 
     fun getActiveViewersForFirestore(): List> {
-        val result = ArrayList>()
+        val out: MutableList> = mutableListOf()
         for (item in activeViewersSnapshot) {
-            val row = HashMap<String, Any>()
+            val row: MutableMap<String, Any> = linkedMapOf()
             row["sessionId"] = item.sessionId
             row["viewerName"] = item.viewerName
             row["sessionMode"] = item.sessionMode
             row["viewOnly"] = item.viewOnly
             row["canControl"] = (hostAllowRemoteControl && item.canControl && !item.viewOnly)
             row["isGuest"] = item.isGuest
-            result.add(row)
+            out.add(row)
         }
-        return result
+        return out
     }
 
     fun modeLabelForLog(mode: String, viewOnly: Boolean): String = when (mode) {
@@ -186,10 +186,12 @@ object WebRtcScreenHost {
     }
 
     private fun refreshBgmChannelsSnapshot() {
-        val list = ArrayList<DataChannel>()
+        val list: MutableList<DataChannel> = mutableListOf()
         for (p in peers.values) {
             val dc = p.bgmChannel
-            if (p.sessionMode == "screen" && p.wantsBgm && dc != null) list.add(dc)
+            if (p.sessionMode == "screen" && p.wantsBgm && dc != null) {
+                list.add(dc)
+            }
         }
         activeBgmChannels = list
     }
@@ -198,9 +200,26 @@ object WebRtcScreenHost {
         val count = peers.size
         activeViewerCount = count
         isSessionActive = count > 0
-        activeViewersSnapshot = peers.values.map { p ->
-            ActiveViewerInfo(p.sessionId, p.viewerName, p.sessionMode, p.viewOnly, p.canControl, p.isGuest)
+
+        val snapList: MutableList<ActiveViewerInfo> = mutableListOf()
+        val distinctNames: LinkedHashSet<String> = linkedSetOf()
+        var lastMode = ""
+        var allViewOnly = true
+        var lastCamTrack: VideoTrack? = null
+
+        for (p in peers.values) {
+            snapList.add(ActiveViewerInfo(p.sessionId, p.viewerName, p.sessionMode, p.viewOnly, p.canControl, p.isGuest))
+            distinctNames.add(p.viewerName)
+            lastMode = p.sessionMode
+            if (!p.viewOnly && p.canControl) {
+                allViewOnly = false
+            }
+            if (p.remoteCamTrack != null) {
+                lastCamTrack = p.remoteCamTrack
+            }
         }
+        activeViewersSnapshot = snapList
+
         if (count == 0) {
             activeViewerName = ""
             activeSessionMode = ""
@@ -208,13 +227,12 @@ object WebRtcScreenHost {
             viewerCamActive = false
             remoteViewerCamTrack = null
         } else {
-            val names = peers.values.map { it.viewerName }.distinct().joinToString(" / ")
+            val names = distinctNames.joinToString(" / ")
             activeViewerName = if (count >= 2) "$names (${count}人)" else names
-            activeSessionMode = peers.values.last().sessionMode
-            activeViewOnly = peers.values.all { it.viewOnly || !it.canControl }
-            val camPeer = peers.values.lastOrNull { it.remoteCamTrack != null }
-            remoteViewerCamTrack = camPeer?.remoteCamTrack
-            viewerCamActive = (remoteViewerCamTrack != null)
+            activeSessionMode = lastMode
+            activeViewOnly = allViewOnly
+            remoteViewerCamTrack = lastCamTrack
+            viewerCamActive = (lastCamTrack != null)
         }
         refreshBgmChannelsSnapshot()
         if (count > 0 && notifyAlert) {
@@ -224,18 +242,24 @@ object WebRtcScreenHost {
     }
 
     private fun cleanupUnusedHostMedia(ctx: Context) {
-        val needCam = peers.values.any { it.hasCam }
-        if (!needCam && hostCamSession != null) {
-            hostCamSession?.stop(); hostCamSession = null
+        var needCam = false
+        var needVoice = false
+        for (p in peers.values) {
+            if (p.hasCam) needCam = true
+            if (p.hasVoice) needVoice = true
         }
-        val needVoice = peers.values.any { it.hasVoice }
+        if (!needCam && hostCamSession != null) {
+            hostCamSession?.stop()
+            hostCamSession = null
+        }
         val wasVoice = ownVoiceActive
         ownVoiceActive = needVoice
         if (!needVoice) {
             if (wasVoice) CallStateGuard.markOwnVoiceEnded()
             try { hostAudioTrack?.dispose() } catch (_: Throwable) {}
             try { hostAudioSource?.dispose() } catch (_: Throwable) {}
-            hostAudioTrack = null; hostAudioSource = null
+            hostAudioTrack = null
+            hostAudioSource = null
             CallStateGuard.applySpeakerIfVoiceCall(ctx, false, CallStateGuard.isExternalCallActive(ctx, false))
         }
     }
@@ -246,10 +270,24 @@ object WebRtcScreenHost {
         val ext = CallStateGuard.isExternalCallActive(ctx, ownVoiceActive)
         val changed = (ext != externalCallBlocked)
         externalCallBlocked = ext
-        if (ext && (ownVoiceActive || hostCamSession != null || hostAudioTrack != null || peers.values.any { it.sessionMode != "screen" })) {
+
+        var hasNonScreen = false
+        for (p in peers.values) {
+            if (p.sessionMode != "screen") {
+                hasNonScreen = true
+                break
+            }
+        }
+
+        if (ext && (ownVoiceActive || hostCamSession != null || hostAudioTrack != null || hasNonScreen)) {
             rtcExecutor.execute {
-                val nonScreenIds = peers.values.filter { it.sessionMode != "screen" }.map { it.sessionId }
-                nonScreenIds.forEach { sid -> kickPeerInternal(sid, "外部通話開始のため終了") }
+                val nonScreenIds: MutableList<String> = mutableListOf()
+                for (p in peers.values) {
+                    if (p.sessionMode != "screen") nonScreenIds.add(p.sessionId)
+                }
+                for (sid in nonScreenIds) {
+                    kickPeerInternal(sid, "外部通話開始のため終了")
+                }
 
                 val hadVoice = ownVoiceActive
                 ownVoiceActive = false
@@ -261,10 +299,13 @@ object WebRtcScreenHost {
                     }
                     if (p.hasVoice) {
                         p.hasVoice = false
-                        if (hadVoice) sendControlToPeer(p, JSONObject().put("type", "renegotiate").put("reason", "host_voice_off"))
+                        if (hadVoice) {
+                            sendControlToPeer(p, JSONObject().put("type", "renegotiate").put("reason", "host_voice_off"))
+                        }
                     }
                 }
-                hostCamSession?.stop(); hostCamSession = null
+                hostCamSession?.stop()
+                hostCamSession = null
                 try { hostAudioTrack?.setEnabled(false) } catch (_: Throwable) {}
                 cleanupUnusedHostMedia(ctx)
                 onHostUiUpdate?.invoke()
@@ -356,7 +397,6 @@ object WebRtcScreenHost {
         }
     }
 
-    // 🙈 プライバシー隠し（映像を黒フレーム化＋BGM一時停止＋全視聴者へ保護幕表示）
     fun setPrivacyMode(enabled: Boolean) {
         privacyMode = enabled
         rtcExecutor.execute {
@@ -385,7 +425,6 @@ object WebRtcScreenHost {
         }
     }
 
-    // 視聴者ごとの個別操作権切替
     fun setViewerCanControl(sessionId: String, allowed: Boolean) {
         rtcExecutor.execute {
             val p = peers[sessionId] ?: return@execute
@@ -395,7 +434,6 @@ object WebRtcScreenHost {
         }
     }
 
-    // 視聴者ごとの個別切断
     fun kickViewerById(sessionId: String, reason: String = "ホスト側で切断されました") {
         rtcExecutor.execute { kickPeerInternal(sessionId, reason) }
     }
@@ -403,8 +441,13 @@ object WebRtcScreenHost {
     fun kickGuestsByInvite(inviteCode: String, reason: String = "招待リンクが無効化されました") {
         if (inviteCode.isBlank()) return
         rtcExecutor.execute {
-            val targets = peers.values.filter { it.inviteCode == inviteCode }.map { it.sessionId }
-            targets.forEach { sid -> kickPeerInternal(sid, reason) }
+            val targets: MutableList<String> = mutableListOf()
+            for (p in peers.values) {
+                if (p.inviteCode == inviteCode) targets.add(p.sessionId)
+            }
+            for (sid in targets) {
+                kickPeerInternal(sid, reason)
+            }
         }
     }
 
@@ -414,13 +457,22 @@ object WebRtcScreenHost {
         hostMicEnabled = enabled
         savePrefs(context)
         rtcExecutor.execute {
-            val screenPeers = peers.values.filter { it.sessionMode == "screen" }
+            val screenPeers: MutableList<ViewerPeer> = mutableListOf()
+            for (p in peers.values) {
+                if (p.sessionMode == "screen") screenPeers.add(p)
+            }
             if (screenPeers.isNotEmpty()) {
                 if (enabled && hostAudioTrack == null) {
-                    screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "renegotiate").put("reason", "host_mic")) }
+                    for (p in screenPeers) {
+                        sendControlToPeer(p, JSONObject().put("type", "renegotiate").put("reason", "host_mic"))
+                    }
                 } else {
                     try { hostAudioTrack?.setEnabled(enabled) } catch (_: Throwable) {}
-                    if (!enabled) screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "host_mic_off")) }
+                    if (!enabled) {
+                        for (p in screenPeers) {
+                            sendControlToPeer(p, JSONObject().put("type", "host_mic_off"))
+                        }
+                    }
                 }
             }
         }
@@ -433,12 +485,17 @@ object WebRtcScreenHost {
         hostCamEnabled = enabled
         savePrefs(context)
         rtcExecutor.execute {
-            val screenPeers = peers.values.filter { it.sessionMode == "screen" }
+            val screenPeers: MutableList<ViewerPeer> = mutableListOf()
+            for (p in peers.values) {
+                if (p.sessionMode == "screen") screenPeers.add(p)
+            }
             if (screenPeers.isNotEmpty()) {
                 if (enabled) {
-                    screenPeers.forEach { sendControlToPeer(it, JSONObject().put("type", "renegotiate").put("reason", "host_cam")) }
+                    for (p in screenPeers) {
+                        sendControlToPeer(p, JSONObject().put("type", "renegotiate").put("reason", "host_cam"))
+                    }
                 } else {
-                    screenPeers.forEach { p ->
+                    for (p in screenPeers) {
                         try { p.camSender?.setTrack(null, false) } catch (_: Throwable) {}
                         p.hasCam = false
                         sendControlToPeer(p, JSONObject().put("type", "host_cam").put("enabled", false))
@@ -461,8 +518,11 @@ object WebRtcScreenHost {
 
     fun kickCurrentViewer(reason: String = "ホスト側で終了しました") {
         rtcExecutor.execute {
-            val ids = peers.keys.toList()
-            for (sid in ids) kickPeerInternal(sid, reason)
+            val ids: MutableList<String> = mutableListOf()
+            ids.addAll(peers.keys)
+            for (sid in ids) {
+                kickPeerInternal(sid, reason)
+            }
         }
     }
 
@@ -470,15 +530,22 @@ object WebRtcScreenHost {
         val p = peers[sessionId] ?: return
         sendControlToPeer(p, JSONObject().put("type", "host_kick").put("reason", reason))
         try {
-            p.sessionRef.set(mapOf("status" to "ended_by_host", "reason" to reason), SetOptions.merge())
+            p.sessionRef.set(mapOf<String, Any>("status" to "ended_by_host", "reason" to reason), SetOptions.merge())
         } catch (_: Throwable) {}
         closeSinglePeerInternal(sessionId, notifyEnd = true, byHost = true)
     }
 
     fun handleViewerLeave(sessionId: String) {
         rtcExecutor.execute {
-            if (sessionId.isNotEmpty()) closeSinglePeerInternal(sessionId, notifyEnd = true)
-            else peers.keys.toList().forEach { closeSinglePeerInternal(it, notifyEnd = true) }
+            if (sessionId.isNotEmpty()) {
+                closeSinglePeerInternal(sessionId, notifyEnd = true)
+            } else {
+                val ids: MutableList<String> = mutableListOf()
+                ids.addAll(peers.keys)
+                for (sid in ids) {
+                    closeSinglePeerInternal(sid, notifyEnd = true)
+                }
+            }
         }
     }
 
@@ -510,7 +577,12 @@ object WebRtcScreenHost {
     }
 
     private fun applyStreamConfigForCurrentViewers() {
-        val screenCount = peers.values.count { it.sessionMode == "screen" }.coerceAtLeast(1)
+        var screenCount = 0
+        for (p in peers.values) {
+            if (p.sessionMode == "screen") screenCount++
+        }
+        if (screenCount < 1) screenCount = 1
+
         val multi = screenCount >= 2
         val safeShort = if (multi) requestedShortSide.coerceIn(360, 720) else requestedShortSide.coerceIn(360, 1280)
         val safeFps = if (multi) requestedFps.coerceIn(15, 60) else requestedFps.coerceIn(15, 120)
@@ -608,7 +680,6 @@ object WebRtcScreenHost {
         return aTrack
     }
 
-    // ワンタイム招待リンクからのゲスト接続
     fun handleGuestJoin(
         context: Context,
         hostUid: String,
@@ -643,7 +714,7 @@ object WebRtcScreenHost {
                     inviteCode = inviteCode
                 )
             } catch (t: Throwable) {
-                sessionRef.set(mapOf("status" to "error", "error" to (t.message ?: t.javaClass.simpleName)), SetOptions.merge())
+                sessionRef.set(mapOf<String, Any>("status" to "error", "error" to (t.message ?: t.javaClass.simpleName)), SetOptions.merge())
             }
         }
     }
@@ -673,16 +744,34 @@ object WebRtcScreenHost {
                 .collection("webrtc").document(sessionId)
             try {
                 if (!AccessSecurityManager.verifyAccessHash(ctx, passHash)) {
-                    AccessSecurityManager.logAccess(ctx, uid, viewerName, "🔒 パスワード不一致 (${modeLabelForLog(sessionMode, viewOnly)})", "auth_failed", authType = "access", authSuccess = false)
-                    sessionRef.set(mapOf("status" to "auth_failed", "error" to "アクセスパスワードが違います"), SetOptions.merge())
+                    AccessSecurityManager.logAccess(
+                        ctx, uid, viewerName,
+                        "🔒 パスワード不一致 (${modeLabelForLog(sessionMode, viewOnly)})",
+                        "auth_failed", authType = "access", authSuccess = false
+                    )
+                    sessionRef.set(mapOf<String, Any>("status" to "auth_failed", "error" to "アクセスパスワードが違います"), SetOptions.merge())
                     return@execute
                 }
                 handleViewerJoinInternal(
-                    ctx, uid, sessionRef, sessionId, shortSide, fps, priority,
-                    bitrateKbps, wantBgm, wantVoice, sessionMode, viewerName, viewOnly, camFacing, false
+                    ctx = ctx,
+                    uid = uid,
+                    sessionRef = sessionRef,
+                    sessionId = sessionId,
+                    shortSide = shortSide,
+                    fps = fps,
+                    priority = priority,
+                    bitrateKbps = bitrateKbps,
+                    wantBgm = wantBgm,
+                    wantVoice = wantVoice,
+                    sessionMode = sessionMode,
+                    viewerName = viewerName,
+                    viewOnly = viewOnly,
+                    camFacing = camFacing,
+                    isGuest = false,
+                    inviteCode = ""
                 )
             } catch (t: Throwable) {
-                sessionRef.set(mapOf("status" to "error", "error" to (t.message ?: t.javaClass.simpleName)), SetOptions.merge())
+                sessionRef.set(mapOf<String, Any>("status" to "error", "error" to (t.message ?: t.javaClass.simpleName)), SetOptions.merge())
             }
         }
     }
@@ -712,7 +801,7 @@ object WebRtcScreenHost {
         val track = videoTrack
         if (isScreenMode && (!isCapturing || track == null)) {
             val capErr = capturer?.lastStartError
-            val map = mutableMapOf<String, Any>("status" to "screen_share_off")
+            val map: MutableMap<String, Any> = mutableMapOf("status" to "screen_share_off")
             if (capErr != null) map["error"] = capErr
             sessionRef.set(map, SetOptions.merge())
             return
@@ -723,19 +812,27 @@ object WebRtcScreenHost {
         }
 
         if (isScreenMode) {
-            val screenIds = peers.values.filter { it.sessionMode == "screen" }.map { it.sessionId }
+            val screenIds: MutableList<String> = mutableListOf()
+            for (p in peers.values) {
+                if (p.sessionMode == "screen") screenIds.add(p.sessionId)
+            }
             if (screenIds.size >= MAX_SCREEN_VIEWERS) {
-                closeSinglePeerInternal(screenIds.first(), notifyEnd = true)
+                closeSinglePeerInternal(screenIds[0], notifyEnd = true)
             }
         } else {
-            peers.values.filter { it.sessionMode != "screen" }.map { it.sessionId }
-                .forEach { closeSinglePeerInternal(it, notifyEnd = false) }
+            val nonScreenIds: MutableList<String> = mutableListOf()
+            for (p in peers.values) {
+                if (p.sessionMode != "screen") nonScreenIds.add(p.sessionId)
+            }
+            for (sid in nonScreenIds) {
+                closeSinglePeerInternal(sid, notifyEnd = false)
+            }
         }
 
         val extCall = CallStateGuard.isExternalCallActive(ctx, ownVoiceActive)
         externalCallBlocked = extCall
         if (extCall && (isCallOnly || isCameraLive)) {
-            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホは別のアプリで通話中です"), SetOptions.merge())
+            sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "相手スマホは別のアプリで通話中です"), SetOptions.merge())
             return
         }
 
@@ -743,11 +840,11 @@ object WebRtcScreenHost {
         val hasMicPerm = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
 
         if (isCameraLive && !hasCamPerm) {
-            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでカメラ権限が許可されていません"), SetOptions.merge())
+            sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "相手スマホでカメラ権限が許可されていません"), SetOptions.merge())
             return
         }
         if (isCallOnly && !hasMicPerm) {
-            sessionRef.set(mapOf("status" to "error", "error" to "相手スマホでマイク権限が許可されていません"), SetOptions.merge())
+            sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "相手スマホでマイク権限が許可されていません"), SetOptions.merge())
             return
         }
 
@@ -779,7 +876,14 @@ object WebRtcScreenHost {
             canControl = !viewOnly
         )
 
-        if (isScreenMode && peers.values.none { it.sessionMode == "screen" }) {
+        var hasExistingScreen = false
+        for (p in peers.values) {
+            if (p.sessionMode == "screen") {
+                hasExistingScreen = true
+                break
+            }
+        }
+        if (isScreenMode && !hasExistingScreen) {
             requestedShortSide = shortSide
             requestedFps = fps
             requestedPriority = priority
@@ -805,7 +909,7 @@ object WebRtcScreenHost {
             override fun onIceCandidate(c: IceCandidate?) {
                 c ?: return
                 sessionRef.collection("hostCandidates").add(
-                    mapOf("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
+                    mapOf<String, Any>("sdpMid" to c.sdpMid, "sdpMLineIndex" to c.sdpMLineIndex, "candidate" to c.sdp)
                 )
             }
             override fun onIceCandidatesRemoved(c: Array<out IceCandidate>?) {}
@@ -864,7 +968,7 @@ object WebRtcScreenHost {
                 handleRemoteMediaTrack(peer, transceiver?.receiver?.track())
             }
         }) ?: run {
-            sessionRef.set(mapOf("status" to "error", "error" to "Host PeerConnection作成失敗"), SetOptions.merge())
+            sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Host PeerConnection作成失敗"), SetOptions.merge())
             return
         }
 
@@ -882,7 +986,7 @@ object WebRtcScreenHost {
         sessionRef.get().addOnSuccessListener { snap ->
             @Suppress("UNCHECKED_CAST")
             val offerSdp = (snap.get("offer") as? Map<String, Any>)?.get("sdp") as? String ?: run {
-                sessionRef.set(mapOf("status" to "error", "error" to "Offer SDPが見つかりません"), SetOptions.merge())
+                sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Offer SDPが見つかりません"), SetOptions.merge())
                 return@addOnSuccessListener
             }
 
@@ -901,7 +1005,7 @@ object WebRtcScreenHost {
                             peer.camSender = pc.addTrack(camTrack, listOf(streamTag))
                             peer.camSender?.let { applyCameraBitrate(it, if (isCameraLive || isCallOnly) 2_200_000 else 900_000) }
                         } else if (isCameraLive) {
-                            sessionRef.set(mapOf("status" to "error", "error" to "カメラ起動失敗: ${lastCamError ?: "不明"}"), SetOptions.merge())
+                            sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "カメラ起動失敗: ${lastCamError ?: "不明"}"), SetOptions.merge())
                             closeSinglePeerInternal(sessionId, notifyEnd = true)
                             return@execute
                         }
@@ -938,8 +1042,8 @@ object WebRtcScreenHost {
                                                                     if (peers[sessionId] !== peer) return@execute
                                                                     if (isScreenMode) applyScreenBitrateToSender(peer.screenSender)
                                                                     sessionRef.set(
-                                                                        mapOf(
-                                                                            "answer" to mapOf("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
+                                                                        mapOf<String, Any>(
+                                                                            "answer" to mapOf<String, Any>("type" to boostedAns.type.canonicalForm(), "sdp" to boostedAns.description),
                                                                             "status" to "answered",
                                                                             "hostFrames" to (capturer?.capturedFrameCount ?: 0L),
                                                                             "viewerCount" to peers.size,
@@ -949,41 +1053,47 @@ object WebRtcScreenHost {
                                                                     )
                                                                 }
                                                             },
-                                                            onFail = { err -> sessionRef.set(mapOf("status" to "error", "error" to "Host setLocal失敗: $err"), SetOptions.merge()) }
+                                                            onFail = { err -> sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Host setLocal失敗: $err"), SetOptions.merge()) }
                                                         ),
                                                         boostedAns
                                                     )
                                                 }
                                             },
-                                            onFail = { err -> sessionRef.set(mapOf("status" to "error", "error" to "Host createAnswer失敗: $err"), SetOptions.merge()) }
+                                            onFail = { err -> sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Host createAnswer失敗: $err"), SetOptions.merge()) }
                                         ),
                                         MediaConstraints()
                                     )
                                 }
                             },
-                            onFail = { err -> sessionRef.set(mapOf("status" to "error", "error" to "Host setRemote失敗: $err"), SetOptions.merge()) }
+                            onFail = { err -> sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Host setRemote失敗: $err"), SetOptions.merge()) }
                         ),
                         SessionDescription(SessionDescription.Type.OFFER, offerSdp)
                     )
                 } catch (t: Throwable) {
-                    sessionRef.set(mapOf("status" to "error", "error" to "Host接続例外: ${t.message}"), SetOptions.merge())
+                    sessionRef.set(mapOf<String, Any>("status" to "error", "error" to "Host接続例外: ${t.message}"), SetOptions.merge())
                 }
             }
         }
 
         peer.viewerCandListener = sessionRef.collection("viewerCandidates").addSnapshotListener { snaps, _ ->
-            val added = snaps?.documentChanges?.filter { it.type == DocumentChange.Type.ADDED }?.mapNotNull { dc ->
-                val d = dc.document
-                val mid = d.getString("sdpMid") ?: return@mapNotNull null
-                val idx = (d.getLong("sdpMLineIndex") ?: 0L).toInt()
-                val cand = d.getString("candidate") ?: return@mapNotNull null
-                IceCandidate(mid, idx, cand)
-            } ?: return@addSnapshotListener
+            val changes = snaps?.documentChanges ?: return@addSnapshotListener
+            val added: MutableList<IceCandidate> = mutableListOf()
+            for (dc in changes) {
+                if (dc.type == DocumentChange.Type.ADDED) {
+                    val d = dc.document
+                    val mid = d.getString("sdpMid") ?: continue
+                    val idx = (d.getLong("sdpMLineIndex") ?: 0L).toInt()
+                    val cand = d.getString("candidate") ?: continue
+                    added.add(IceCandidate(mid, idx, cand))
+                }
+            }
             if (added.isNotEmpty()) {
                 rtcExecutor.execute {
                     try {
                         if (peers[sessionId] !== peer) return@execute
-                        added.forEach { pc.addIceCandidate(it) }
+                        for (ice in added) {
+                            pc.addIceCandidate(ice)
+                        }
                     } catch (_: Throwable) {}
                 }
             }
@@ -1059,15 +1169,21 @@ object WebRtcScreenHost {
 
     private fun closeSinglePeerInternal(sessionId: String, notifyEnd: Boolean, byHost: Boolean = false) {
         val peer = peers.remove(sessionId) ?: return
-        peer.viewerCandListener?.remove(); peer.viewerCandListener = null
-        val oldCtrl = peer.controlChannel; peer.controlChannel = null
-        val oldBgm = peer.bgmChannel; peer.bgmChannel = null
+        peer.viewerCandListener?.remove()
+        peer.viewerCandListener = null
+        val oldCtrl = peer.controlChannel
+        peer.controlChannel = null
+        val oldBgm = peer.bgmChannel
+        peer.bgmChannel = null
         refreshBgmChannelsSnapshot()
         try { oldCtrl?.close() } catch (_: Throwable) {}
         try { oldBgm?.close() } catch (_: Throwable) {}
-        peer.screenSender = null; peer.camSender = null; peer.audioSender = null
+        peer.screenSender = null
+        peer.camSender = null
+        peer.audioSender = null
         peer.remoteCamTrack = null
-        val oldPc = peer.pc; peer.pc = null
+        val oldPc = peer.pc
+        peer.pc = null
         try { oldPc?.close() } catch (_: Throwable) {}
 
         appCtx?.let { ctx ->
@@ -1076,7 +1192,14 @@ object WebRtcScreenHost {
                 AccessSecurityManager.logAccess(ctx, peer.uid, peer.viewerName, "${modeLabelForLog(peer.sessionMode, peer.viewOnly)} (終了)", "end")
             }
         }
-        if (peers.values.any { it.sessionMode == "screen" }) {
+        var hasScreen = false
+        for (p in peers.values) {
+            if (p.sessionMode == "screen") {
+                hasScreen = true
+                break
+            }
+        }
+        if (hasScreen) {
             applyStreamConfigForCurrentViewers()
         }
         refreshActiveSummary(notifyAlert = false)
@@ -1086,7 +1209,11 @@ object WebRtcScreenHost {
     }
 
     private fun closeAllPeersInternal(notifyEnd: Boolean = true) {
-        peers.keys.toList().forEach { closeSinglePeerInternal(it, notifyEnd) }
+        val ids: MutableList<String> = mutableListOf()
+        ids.addAll(peers.keys)
+        for (sid in ids) {
+            closeSinglePeerInternal(sid, notifyEnd)
+        }
     }
 
     fun stopCapture() {
@@ -1097,13 +1224,17 @@ object WebRtcScreenHost {
         isCapturing = false
         privacyMode = false
         closeAllPeersInternal(notifyEnd = true)
-        bgmSender?.stop(); bgmSender = null
+        bgmSender?.stop()
+        bgmSender = null
         try { capturer?.stopCapture() } catch (_: Throwable) {}
         try { capturer?.dispose() } catch (_: Throwable) {}
         try { videoTrack?.dispose() } catch (_: Throwable) {}
         try { videoSource?.dispose() } catch (_: Throwable) {}
         try { surfaceHelper?.dispose() } catch (_: Throwable) {}
-        capturer = null; videoTrack = null; videoSource = null; surfaceHelper = null
+        capturer = null
+        videoTrack = null
+        videoSource = null
+        surfaceHelper = null
     }
 
     private fun sdpObserver(
