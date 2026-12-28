@@ -36,10 +36,10 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("caches" in window) {
-  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.0") caches.delete(k); })).catch(() => {});
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.1") caches.delete(k); })).catch(() => {});
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.7.0").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.7.1").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
 }
 
 let toastTimer;
@@ -132,7 +132,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.7.0";
+let sharedLatestVersion = "1.7.1";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
@@ -145,8 +145,8 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.7.0", adminPassHash: "" };
-let adminUnlocked = false;
+let systemConfigCache = { notice: "", latestVersion: "1.7.1", adminPassHash: "" };
+let adminModeOn = (localStorage.getItem("ld_admin_mode_on") === "1");
 let volLockUntil = 0;
 
 // WebRTC 状態
@@ -494,6 +494,7 @@ if (!inviteCodeParam) {
     $("webNicknameInput").value = localStorage.getItem("ld_web_nickname") || "";
     await detectDetailedDevice();
     updateGateVsWorkspace();
+    applyAdminModeUi();
     publishWebSession(true);
     sessionHbTimer = setInterval(() => publishWebSession(true), 25000);
     subscribeBase(user.uid);
@@ -530,7 +531,7 @@ function clearAllUnsubs() {
 const doLogout = async () => {
   publishWebSession(false);
   clearAllUnsubs();
-  unlockedDeviceId = null; unlockedPassHash = ""; adminUnlocked = false;
+  unlockedDeviceId = null; unlockedPassHash = ""; setAdminMode(false, true);
   await signOut(auth);
   showToast("ログアウトしました");
 };
@@ -602,7 +603,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.0"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.1"}`;
   }
 }
 
@@ -666,9 +667,7 @@ function renderSessionsLists() {
       el.appendChild(div);
     });
   };
-  renderInto($("gateSessionsList"), false);
-  renderInto($("settingsSessionsList"), false);
-  renderInto($("adminSessionList"), true);
+  renderInto($("gateSessionsList"), adminModeOn);\n  renderInto($("settingsSessionsList"), adminModeOn);
 }
 
 function attemptUnlockDevice(d) {
@@ -757,16 +756,42 @@ $("webInviteRevokeBtn").onclick = async () => {
   showToast("🗑️ 招待リンクを無効化しました");
 };
 
-// ===== 管理者パネル =====
+// ===== 継続式 管理者モード =====
+function setAdminMode(enabled, silent = false) {
+  adminModeOn = !!enabled;
+  localStorage.setItem("ld_admin_mode_on", adminModeOn ? "1" : "0");
+  if (!adminModeOn) {
+    if ($("adminNewAccessPassInput")) $("adminNewAccessPassInput").value = "";
+    if ($("adminNewPassInput")) $("adminNewPassInput").value = "";
+  } else {
+    fillAdminFields();
+  }
+  applyAdminModeUi();
+  if (!silent) showToast(adminModeOn ? "🛡️ 管理者モードをONにしました（OFFにするまで継続）" : "🔒 管理者モードをOFFにしました");
+}
+
+function applyAdminModeUi() {
+  const on = !!currentUser && adminModeOn;
+  $("adminModeBar").classList.toggle("hidden", !on);
+  $("inlineAdminCard").classList.toggle("hidden", !on);
+  $("openAdminBtn").textContent = on ? "🛡️ 管理者:ON" : "🛡️ 管理者:OFF";
+  $("openAdminBtn").style.background = on ? "#e11d48" : "#4c1d95";
+  $("historyAdminLockBadge").classList.toggle("hidden", on);
+  $("historyAdminActions").classList.toggle("hidden", !on);
+  if (on) fillAdminFields();
+  renderSessionsLists();
+}
+
 $("openAdminBtn").onclick = () => {
+  if (adminModeOn) { setAdminMode(false); return; }
   $("adminAuthErr").textContent = "";
   $("adminPassInput").value = "";
-  $("adminModal").classList.remove("hidden");
-  $("adminAuthBox").classList.toggle("hidden", adminUnlocked);
-  $("adminBodyBox").classList.toggle("hidden", !adminUnlocked);
-  if (adminUnlocked) fillAdminFields();
+  $("adminPassModal").classList.remove("hidden");
+  setTimeout(() => $("adminPassInput").focus(), 50);
 };
-$("adminCloseBtn").onclick = () => $("adminModal").classList.add("hidden");
+$("adminPassCloseBtn").onclick = () => $("adminPassModal").classList.add("hidden");
+$("adminModeBarOffBtn").onclick = () => setAdminMode(false);
+$("adminTurnOffBtn").onclick = () => setAdminMode(false);
 
 $("adminUnlockBtn").onclick = async () => {
   $("adminAuthErr").textContent = "";
@@ -786,11 +811,9 @@ $("adminUnlockBtn").onclick = async () => {
   const entered = await hashAdminPass($("adminPassInput").value.trim());
   if (entered === expected) {
     logAdminAuthResult(true);
-    adminUnlocked = true;
-    $("adminAuthBox").classList.add("hidden");
-    $("adminBodyBox").classList.remove("hidden");
-    fillAdminFields();
-    showToast("🛡️ 管理者パネルを開きました");
+    $("adminPassInput").value = "";
+    $("adminPassModal").classList.add("hidden");
+    setAdminMode(true);
   } else {
     logAdminAuthResult(false);
     $("adminAuthErr").textContent = "❌ 管理者パスワードが違います";
@@ -799,20 +822,29 @@ $("adminUnlockBtn").onclick = async () => {
 $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBtn").click(); };
 
 function fillAdminFields() {
-  $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.0";
-  $("adminNewAccessPassInput").value = "";
-  $("adminNewPassInput").value = "";
+  if (document.activeElement !== $("adminNoticeInput")) $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
+  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.1";
   renderAdminDevices();
-  renderSessionsLists();
 }
+
 async function clearDeviceAccessLogsAdmin(deviceId, label) {
-  if (!adminUnlocked || !currentUser) return showToast("管理者認証が必要です");
+  if (!adminModeOn || !currentUser) return showToast("管理者モードをONにしてください");
   if (!confirm(`「${label}」のアクセス履歴をすべて消去しますか？`)) return;
   const s = await getDocs(collection(db, "users", currentUser.uid, "devices", deviceId, "access_logs"));
   for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
   showToast(`✅ ${label} のアクセス履歴を消去しました`);
 }
+
+async function clearAllDevicesLogsAdmin() {
+  if (!adminModeOn || !currentUser || !devices.length) return;
+  if (!confirm(`全端末 (${devices.length}台) のアクセス履歴をすべて消去しますか？`)) return;
+  for (const d of devices) {
+    const s = await getDocs(collection(db, "users", currentUser.uid, "devices", d.id, "access_logs"));
+    for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
+  }
+  showToast("✅ 全端末のアクセス履歴を消去しました");
+}
+
 function renderAdminDevices() {
   const box = $("adminDeviceList");
   if (!box) return;
@@ -825,20 +857,19 @@ function renderAdminDevices() {
     box.appendChild(div);
   });
 }
-$("adminClearAllLogsBtn").onclick = async () => {
-  if (!adminUnlocked || !currentUser || !devices.length) return;
-  if (!confirm(`全端末 (${devices.length}台) のアクセス履歴をすべて消去しますか？`)) return;
-  for (const d of devices) {
-    const s = await getDocs(collection(db, "users", currentUser.uid, "devices", d.id, "access_logs"));
-    for (const docSnap of s.docs) await deleteDoc(docSnap.ref);
-  }
-  showToast("✅ 全端末のアクセス履歴を消去しました");
+
+$("adminClearAllLogsBtn").onclick = clearAllDevicesLogsAdmin;
+$("historyClearAllBtn").onclick = clearAllDevicesLogsAdmin;
+$("historyClearThisBtn").onclick = () => {
+  const d = getActiveDevice();
+  if (d) clearDeviceAccessLogsAdmin(d.id, d.name || d.id);
 };
+
 $("adminSaveBtn").onclick = async () => {
-  if (!currentUser) return;
+  if (!currentUser || !adminModeOn) return showToast("管理者モードをONにしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.7.0";
+    const verVal = $("adminVersionInput").value.trim() || "1.7.1";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) { secPayload.adminPassHash = await hashAdminPass(np); sharedAdminPassHash = secPayload.adminPassHash; }
@@ -849,7 +880,7 @@ $("adminSaveBtn").onclick = async () => {
     $("announceBanner").classList.toggle("hidden", !sharedNotice);
     $("announceText").textContent = sharedNotice;
     $("adminNewAccessPassInput").value = ""; $("adminNewPassInput").value = "";
-    showToast("💾 管理者設定を保存しました（全端末に反映）");
+    showToast("💾 管理者設定を保存しました（全端末反映）");
   } catch (e) { showToast("❌ 保存エラー: " + e.message); }
 };
 
@@ -939,11 +970,12 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.7.0";
+      sharedLatestVersion = s.latestVersion || "1.7.1";
     } else { sharedAccessPassHash = ""; sharedAdminPassHash = ""; }
     const bannerTxt = sharedNotice || systemConfigCache.notice || "";
     $("announceBanner").classList.toggle("hidden", !bannerTxt);
     $("announceText").textContent = bannerTxt;
+    if (adminModeOn) fillAdminFields();
     if (unlockedDeviceId) getActiveDevice();
   }, () => {}));
 

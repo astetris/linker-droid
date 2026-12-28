@@ -23,9 +23,40 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.0 端末監視・個別制御・招待・ポインター・アプリ連携"
+            android:text="LinkerDroid v1.7.1 管理者モード継続＆パスワード画面共有ブロック"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
+
+        <!-- 🛡️ 管理者モード継続中バナー（OFFにするまで常時表示・この間はFLAG_SECURE保護） -->
+        <LinearLayout
+            android:id="@+id/adminModeBanner"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="#4C1D95"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:padding="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="🛡️ 管理者モード ON（共有非表示保護中）"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnAdminModeBannerOff"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:backgroundTint="#F43F5E"
+                android:text="🔒 OFFにする"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp" />
+        </LinearLayout>
 
         <!-- アクセス中 / 通話中ライブバナー -->
         <LinearLayout
@@ -59,7 +90,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <!-- ログインカード -->
+        <!-- ログインカード（画面共有非表示保護対象） -->
         <LinearLayout
             android:id="@+id/loginCard"
             android:layout_width="match_parent"
@@ -86,7 +117,7 @@
                 android:textSize="13sp" />
 
             <EditText android:id="@+id/editEmail" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:hint="メールアドレス" android:inputType="textEmailAddress" android:textColor="#FFFFFF" android:textColorHint="#64748B" />
-            <EditText android:id="@+id/editPassword" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:hint="パスワード（6文字以上）" android:inputType="textPassword" android:textColor="#FFFFFF" android:textColorHint="#64748B" />
+            <EditText android:id="@+id/editPassword" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:hint="パスワード（6文字以上）" android:inputType="textPassword|textNoSuggestions" android:textColor="#FFFFFF" android:textColorHint="#64748B" />
 
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:orientation="horizontal">
                 <Button android:id="@+id/btnLogin" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="ログイン" />
@@ -116,7 +147,7 @@
                     <org.webrtc.SurfaceViewRenderer android:id="@+id/surfaceViewerCam" android:layout_width="match_parent" android:layout_height="280dp" android:layout_marginTop="8dp" />
                 </LinearLayout>
 
-                <!-- 接続中の視聴者 個別制御カード（接続中のみ表示） -->
+                <!-- 接続中の視聴者 個別制御カード -->
                 <LinearLayout android:id="@+id/hostActiveViewersCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="👥 接続中の視聴者（個別操作権＆個別切断）" android:textColor="#F59E0B" android:textSize="14sp" android:textStyle="bold" />
                     <LinearLayout android:id="@+id/hostActiveViewersContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" />
@@ -142,7 +173,7 @@
                     <Button android:id="@+id/btnStopAlarm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#F43F5E" android:text="🔕 アラーム・ライトを停止" android:textColor="#FFFFFF" />
                 </LinearLayout>
 
-                <!-- 端末ニックネーム＆ログイン中端末一覧カード -->
+                <!-- 端末ニックネーム＆ログイン中端末一覧カード（管理者モードON時は強制ログアウトボタンも表示） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🏷️ この端末の表示名 ＆ ログイン中端末一覧" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
@@ -150,9 +181,10 @@
                         <Button android:id="@+id/btnSaveNickname" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:text="保存" android:textColor="#06101F" />
                     </LinearLayout>
                     <TextView android:id="@+id/txtLoggedInSessions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="ログイン中端末を読み込み中..." android:textColor="#CBD5E1" android:textSize="12sp" />
+                    <LinearLayout android:id="@+id/adminSessionsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- ワンタイム招待リンク（アカウント不要ゲスト視聴） -->
+                <!-- ワンタイム招待リンク -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🎫 ワンタイム招待リンク（ログイン不要で共有）" android:textColor="#A78BFA" android:textSize="14sp" android:textStyle="bold" />
                     <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="30分間だけ有効な招待URLを発行します（ネ友への共有に便利）" android:textColor="#94A3B8" android:textSize="11sp" />
@@ -172,7 +204,7 @@
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔐 アクセスパスワード保護（全端末共通）" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
                     <TextView android:id="@+id/txtAccessPassState" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="現在：🔓 OFF（パスワード不要でアクセス可）" android:textColor="#94A3B8" android:textSize="12sp" />
                     <Switch android:id="@+id/swAccessPassEnabled" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔒 他端末アクセス時に共通パスワードを要求する" android:textColor="#E2E8F0" />
-                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="※パスワードは全端末共通です（変更は管理者パネルから）" android:textColor="#64748B" android:textSize="11sp" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="※パスワード変更は管理者モードON時に設定できます" android:textColor="#64748B" android:textSize="11sp" />
                 </LinearLayout>
 
                 <!-- 共有＆通話スイッチ -->
@@ -186,13 +218,40 @@
                     <Button android:id="@+id/btnHostCamFlip" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔄 このスマホのカメラ前後切替" android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- アクセス履歴カード（消去は管理者のみ） -->
+                <!-- アクセス履歴カード（管理者モードON時のみ消去ボタン表示） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
                         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📜 この端末へのアクセス履歴" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔒 消去は管理者のみ" android:textColor="#94A3B8" android:textSize="11sp" />
+                        <TextView android:id="@+id/txtAccessHistoryLockNote" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔒 消去は管理者モード時のみ" android:textColor="#94A3B8" android:textSize="11sp" />
+                        <Button android:id="@+id/btnAdminClearMyHistory" android:layout_width="wrap_content" android:layout_height="34dp" android:backgroundTint="#E11D48" android:text="🗑️ 履歴消去" android:textColor="#FFFFFF" android:textSize="11sp" android:visibility="gone" />
                     </LinearLayout>
                     <TextView android:id="@+id/txtAccessHistory" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="アクセス履歴はまだありません" android:textColor="#CBD5E1" android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- 🛡️ インライン管理者設定カード（管理者モードONの間だけ画面内に表示） -->
+                <LinearLayout
+                    android:id="@+id/cardAdminSettings"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="#1E1038"
+                    android:orientation="vertical"
+                    android:padding="14dp"
+                    android:visibility="gone">
+
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🛡️ 管理者設定（管理者モードON中・画面共有非表示）" android:textColor="#C4B5FD" android:textSize="14sp" android:textStyle="bold" />
+
+                    <EditText android:id="@+id/editAdminNotice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:hint="📢 全端末向けお知らせバナー" android:textColor="#FFFFFF" android:textColorHint="#94A3B8" android:textSize="13sp" />
+                    <EditText android:id="@+id/editAdminVer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:hint="📦 推奨バージョン (例: 1.7.1)" android:textColor="#FFFFFF" android:textColorHint="#94A3B8" android:textSize="13sp" />
+                    <EditText android:id="@+id/editAdminNewAccessPass" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:hint="🔐 新しい共通アクセスパスワード（空欄で変更なし）" android:inputType="textPassword|textNoSuggestions" android:textColor="#FFFFFF" android:textColorHint="#94A3B8" android:textSize="13sp" />
+                    <EditText android:id="@+id/editAdminNewAdminPass" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:hint="🛡️ 新しい管理者パスワード（空欄で変更なし）" android:inputType="textPassword|textNoSuggestions" android:textColor="#FFFFFF" android:textColorHint="#94A3B8" android:textSize="13sp" />
+
+                    <Button android:id="@+id/btnAdminSaveInline" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#38BDF8" android:text="💾 管理者設定を保存（全端末反映）" android:textColor="#06101F" android:textStyle="bold" />
+
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:text="📜 端末別のアクセス履歴消去" android:textColor="#E2E8F0" android:textSize="13sp" android:textStyle="bold" />
+                    <LinearLayout android:id="@+id/adminHistoryDevicesContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="vertical" />
+                    <Button android:id="@+id/btnAdminClearAllLogsInline" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:backgroundTint="#E11D48" android:text="🗑️ 全端末のアクセス履歴を一括消去" android:textColor="#FFFFFF" android:textSize="12sp" />
+                    <Button android:id="@+id/btnAdminTurnOffInline" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔒 管理者モードをOFFにする" />
                 </LinearLayout>
 
                 <!-- 権限・システム -->
@@ -205,7 +264,7 @@
                     <Button android:id="@+id/btnStoragePerm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📁 全ファイルアクセス権限を許可" />
                     <Button android:id="@+id/btnPushClipboard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📋 クリップボードを他端末へ送信" />
                     <Button android:id="@+id/btnOpenWeb" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🌐 LinkerDroid Web を開く" />
-                    <Button android:id="@+id/btnOpenAdmin" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:backgroundTint="#4C1D95" android:text="🛡️ 管理者パネルを開く（パスワード認証）" android:textColor="#FFFFFF" />
+                    <Button android:id="@+id/btnToggleAdminMode" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:backgroundTint="#4C1D95" android:text="🛡️ 管理者モードをONにする（パスワード認証）" android:textColor="#FFFFFF" />
                     <Button android:id="@+id/btnCheckUpdate" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="🔄 アップデート確認" />
                     <Button android:id="@+id/btnLogout" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:text="ログアウト / アカウント切替" />
                 </LinearLayout>

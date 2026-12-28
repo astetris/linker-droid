@@ -11,6 +11,7 @@ object AccessSecurityManager {
     private const val KEY_PASS_ENABLED = "access_pass_enabled"
     private const val KEY_SHARED_PASS_HASH = "shared_access_pass_hash"
     private const val KEY_SHARED_ADMIN_HASH = "shared_admin_pass_hash"
+    private const val KEY_ADMIN_MODE_ENABLED = "admin_mode_enabled"
 
     const val DEFAULT_ACCESS_PASSWORD = "1246"
     const val DEFAULT_ADMIN_PASSWORD = "admin1246"
@@ -39,6 +40,16 @@ object AccessSecurityManager {
     fun setAccessPassEnabled(ctx: Context, enabled: Boolean) {
         ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(KEY_PASS_ENABLED, enabled)
+            .apply()
+    }
+
+    fun isAdminModeEnabled(ctx: Context): Boolean =
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_ADMIN_MODE_ENABLED, false)
+
+    fun setAdminModeEnabled(ctx: Context, enabled: Boolean) {
+        ctx.applicationContext.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(KEY_ADMIN_MODE_ENABLED, enabled)
             .apply()
     }
 

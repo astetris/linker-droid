@@ -19,13 +19,13 @@ import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.Switch
 import android.widget.TextView
@@ -95,6 +95,7 @@ class MainActivity : AppCompatActivity() {
     private val db by lazy { FirebaseFirestore.getInstance() }
     private lateinit var googleSignInClient: GoogleSignInClient
 
+    private lateinit var adminModeBanner: LinearLayout
     private lateinit var hostAccessBanner: LinearLayout
     private lateinit var txtHostAccessBanner: TextView
     private lateinit var loginCard: LinearLayout
@@ -109,15 +110,27 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtRemoteReady: TextView
     private lateinit var txtLanInfo: TextView
 
-    // ホスト側：視聴者個別管理・ニックネーム・ログイン端末・招待リンク
+    // ホスト側UI
     private lateinit var hostActiveViewersCard: LinearLayout
     private lateinit var hostActiveViewersContainer: LinearLayout
     private lateinit var editDeviceNickname: EditText
     private lateinit var txtLoggedInSessions: TextView
+    private lateinit var adminSessionsContainer: LinearLayout
     private lateinit var txtActiveInviteInfo: TextView
     private lateinit var inviteActionRow: LinearLayout
 
-    // ホスト側：パスワード保護・履歴・共有スイッチ
+    // 管理者モード（インラインUI）
+    private lateinit var txtAccessHistoryLockNote: TextView
+    private lateinit var btnAdminClearMyHistory: Button
+    private lateinit var cardAdminSettings: LinearLayout
+    private lateinit var editAdminNotice: EditText
+    private lateinit var editAdminVer: EditText
+    private lateinit var editAdminNewAccessPass: EditText
+    private lateinit var editAdminNewAdminPass: EditText
+    private lateinit var adminHistoryDevicesContainer: LinearLayout
+    private lateinit var btnToggleAdminMode: Button
+
+    // パスワード保護・履歴・共有スイッチ
     private lateinit var txtAccessPassState: TextView
     private lateinit var swAccessPassEnabled: Switch
     private lateinit var txtAccessHistory: TextView
@@ -157,6 +170,10 @@ class MainActivity : AppCompatActivity() {
     private var unlockedPassHash: String = ""
     private var activeInviteCode: String = ""
     private var activeInviteUrl: String = ""
+    private var activeSecureDialogCount = 0
+
+    private var currentAdminNotice: String = ""
+    private var currentAdminVer: String = "1.7.1"
 
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
@@ -189,6 +206,30 @@ class MainActivity : AppCompatActivity() {
         } else toast("画面共有がキャンセルされました")
     }
 
+    // 🔒 パスワード表示・入力がある画面ではOSレベル(FLAG_SECURE)で画面共有＆スクショから完全遮断
+    private fun updateWindowSecurityFlag() {
+        val needSecure = (auth.currentUser == null) ||
+            AccessSecurityManager.isAdminModeEnabled(this) ||
+            (activeSecureDialogCount > 0)
+        if (needSecure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun showSecurePasswordDialog(builder: AlertDialog.Builder) {
+        activeSecureDialogCount++
+        updateWindowSecurityFlag()
+        val dialog = builder.create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener {
+            activeSecureDialogCount = (activeSecureDialogCount - 1).coerceAtLeast(0)
+            updateWindowSecurityFlag()
+        }
+        dialog.show()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -196,6 +237,7 @@ class MainActivity : AppCompatActivity() {
 
         googleSignInClient = GoogleSignIn.getClient(this, GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).requestIdToken(WEB_CLIENT_ID).requestEmail().build())
 
+        adminModeBanner = findViewById(R.id.adminModeBanner)
         hostAccessBanner = findViewById(R.id.hostAccessBanner)
         txtHostAccessBanner = findViewById(R.id.txtHostAccessBanner)
         loginCard = findViewById(R.id.loginCard); mainCard = findViewById(R.id.mainCard)
@@ -208,8 +250,19 @@ class MainActivity : AppCompatActivity() {
         hostActiveViewersContainer = findViewById(R.id.hostActiveViewersContainer)
         editDeviceNickname = findViewById(R.id.editDeviceNickname)
         txtLoggedInSessions = findViewById(R.id.txtLoggedInSessions)
+        adminSessionsContainer = findViewById(R.id.adminSessionsContainer)
         txtActiveInviteInfo = findViewById(R.id.txtActiveInviteInfo)
         inviteActionRow = findViewById(R.id.inviteActionRow)
+
+        txtAccessHistoryLockNote = findViewById(R.id.txtAccessHistoryLockNote)
+        btnAdminClearMyHistory = findViewById(R.id.btnAdminClearMyHistory)
+        cardAdminSettings = findViewById(R.id.cardAdminSettings)
+        editAdminNotice = findViewById(R.id.editAdminNotice)
+        editAdminVer = findViewById(R.id.editAdminVer)
+        editAdminNewAccessPass = findViewById(R.id.editAdminNewAccessPass)
+        editAdminNewAdminPass = findViewById(R.id.editAdminNewAdminPass)
+        adminHistoryDevicesContainer = findViewById(R.id.adminHistoryDevicesContainer)
+        btnToggleAdminMode = findViewById(R.id.btnToggleAdminMode)
 
         txtAccessPassState = findViewById(R.id.txtAccessPassState)
         swAccessPassEnabled = findViewById(R.id.swAccessPassEnabled)
@@ -239,22 +292,35 @@ class MainActivity : AppCompatActivity() {
         imgLastSnap = findViewById(R.id.imgLastSnap)
         txtRecentNotifs = findViewById(R.id.txtRecentNotifs)
 
+        // 管理者モード切替・インライン操作
+        findViewById<Button>(R.id.btnAdminModeBannerOff).setOnClickListener { setAdminMode(false) }
+        findViewById<Button>(R.id.btnAdminTurnOffInline).setOnClickListener { setAdminMode(false) }
+        btnToggleAdminMode.setOnClickListener {
+            if (AccessSecurityManager.isAdminModeEnabled(this)) setAdminMode(false)
+            else promptEnableAdminMode()
+        }
+        findViewById<Button>(R.id.btnAdminSaveInline).setOnClickListener { saveAdminSettingsInline() }
+        btnAdminClearMyHistory.setOnClickListener {
+            clearAccessLogsAsAdmin(listOf(DeviceInfoHelper.getDeviceId(this)), "この端末")
+        }
+        findViewById<Button>(R.id.btnAdminClearAllLogsInline).setOnClickListener {
+            val allIds = (deviceList.map { it.id } + DeviceInfoHelper.getDeviceId(this)).distinct()
+            clearAccessLogsAsAdmin(allIds, "全端末 (${allIds.size}台)")
+        }
+
         findViewById<Button>(R.id.btnHostKickViewer).setOnClickListener {
             WebRtcScreenHost.kickCurrentViewer("アプリ画面から全切断されました")
             toast("すべての接続を終了しました")
         }
 
-        // 端末ニックネーム設定
         editDeviceNickname.setText(DeviceInfoHelper.getDeviceNickname(this))
         findViewById<Button>(R.id.btnSaveNickname).setOnClickListener {
-            val nick = editDeviceNickname.text.toString().trim()
-            DeviceInfoHelper.setDeviceNickname(this, nick)
+            DeviceInfoHelper.setDeviceNickname(this, editDeviceNickname.text.toString().trim())
             publishMySessionPresence()
             refreshServiceStatus()
             toast("🏷️ 表示名を保存しました (${DeviceInfoHelper.getDeviceNickname(this)})")
         }
 
-        // ワンタイム招待リンク発行・コピー・無効化
         findViewById<Button>(R.id.btnCreateInviteViewOnly).setOnClickListener { createOneTimeInvite(allowControl = false) }
         findViewById<Button>(R.id.btnCreateInviteControl).setOnClickListener { createOneTimeInvite(allowControl = true) }
         findViewById<Button>(R.id.btnCopyInviteUrl).setOnClickListener {
@@ -266,7 +332,6 @@ class MainActivity : AppCompatActivity() {
         }
         findViewById<Button>(R.id.btnRevokeInvite).setOnClickListener { revokeActiveInvite() }
 
-        // アクセスパスワード保護（ON/OFFのみ・全端末共通）
         syncAccessPassUi()
         swAccessPassEnabled.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
@@ -276,7 +341,6 @@ class MainActivity : AppCompatActivity() {
             toast(if (checked) "🔒 共通アクセスパスワードをONにしました" else "🔓 アクセスパスワードをOFFにしました")
         }
 
-        // ホスト側 プライバシー隠し・共有・通話スイッチ
         swHostPrivacy.setOnCheckedChangeListener { _, checked ->
             if (suppressSwitchEvents) return@setOnCheckedChangeListener
             WebRtcScreenHost.setPrivacyMode(checked)
@@ -341,12 +405,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnLogin).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
             if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
-            auth.signInWithEmailAndPassword(e, p).addOnSuccessListener { refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
+            auth.signInWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
         findViewById<Button>(R.id.btnSignup).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
             if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
-            auth.createUserWithEmailAndPassword(e, p).addOnSuccessListener { toast("登録しました！"); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
+            auth.createUserWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); toast("登録しました！"); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
 
         findViewById<Button>(R.id.btnStartService).setOnClickListener { startLinkerService() }
@@ -393,11 +457,9 @@ class MainActivity : AppCompatActivity() {
                 .addOnSuccessListener { toast("送信しました！") }
         }
         findViewById<Button>(R.id.btnOpenWeb).setOnClickListener { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(WEB_BASE_URL))) }
-        findViewById<Button>(R.id.btnOpenAdmin).setOnClickListener { promptAdminPasswordAndOpen() }
         findViewById<Button>(R.id.btnCheckUpdate).setOnClickListener { checkAppUpdate() }
         findViewById<Button>(R.id.btnLogout).setOnClickListener { performLogout() }
 
-        // 機種選択ゲート処理
         spinnerDevices.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
             override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
                 selectedTargetIndex = position
@@ -409,6 +471,7 @@ class MainActivity : AppCompatActivity() {
             override fun onNothingSelected(parent: AdapterView<*>?) {}
         }
 
+        // アクセスパスワード入力ダイアログも FLAG_SECURE で画面共有から完全遮断
         btnConnectTarget.setOnClickListener {
             val t = currentTarget() ?: return@setOnClickListener toast("接続する機種がありません")
             val uid = auth.currentUser?.uid ?: return@setOnClickListener toast("ログインしてください")
@@ -419,11 +482,11 @@ class MainActivity : AppCompatActivity() {
                 }
                 val inp = EditText(this).apply {
                     hint = "共通アクセスパスワードを入力"
-                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
                 }
-                AlertDialog.Builder(this)
+                val builder = AlertDialog.Builder(this)
                     .setTitle("🔒 パスワード認証 (${t.name})")
-                    .setMessage("この端末はパスワード保護されています。全端末共通パスワードを入力してください。")
+                    .setMessage("この端末はパスワード保護されています。全端末共通パスワードを入力してください。（画面共有には映りません）")
                     .setView(inp)
                     .setPositiveButton("アクセス") { _, _ ->
                         val h = AccessSecurityManager.hashAccessPassword(inp.text.toString().trim())
@@ -440,7 +503,7 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     .setNegativeButton("キャンセル", null)
-                    .show()
+                showSecurePasswordDialog(builder)
             } else {
                 unlockedDeviceId = t.id
                 unlockedPassHash = ""
@@ -464,7 +527,6 @@ class MainActivity : AppCompatActivity() {
             toast("🔒 端末操作パネルを閉じました")
         }
 
-        // 相手表示中ブラウザURLの開く／コピー
         findViewById<Button>(R.id.btnOpenTargetBrowserUrl).setOnClickListener {
             val url = currentTarget()?.currentBrowserUrl ?: ""
             if (url.isNotBlank()) try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Throwable) { toast("URLを開けません") }
@@ -477,7 +539,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 展開ワークスペース内の各種機能ボタン
         findViewById<Button>(R.id.btnStartVoiceCall).setOnClickListener { launchRemote("voice_call") }
         findViewById<Button>(R.id.btnStartVideoCall).setOnClickListener { launchRemote("video_call") }
         findViewById<Button>(R.id.btnOpenRemoteScreen).setOnClickListener { launchRemote("screen") }
@@ -527,6 +588,235 @@ class MainActivity : AppCompatActivity() {
         showLastCrashIfAny()
     }
 
+    // ===== 継続式 管理者モード制御 =====
+    private fun setAdminMode(enabled: Boolean) {
+        AccessSecurityManager.setAdminModeEnabled(this, enabled)
+        if (!enabled) {
+            editAdminNewAccessPass.setText("")
+            editAdminNewAdminPass.setText("")
+            toast("🔒 管理者モードをOFFにしました")
+        } else {
+            editAdminNotice.setText(currentAdminNotice)
+            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.1" })
+            toast("🛡️ 管理者モードをONにしました（OFFにするまで継続）")
+        }
+        applyAdminModeUi()
+    }
+
+    private fun applyAdminModeUi() {
+        val loggedIn = (auth.currentUser != null)
+        val isAdmin = loggedIn && AccessSecurityManager.isAdminModeEnabled(this)
+
+        adminModeBanner.visibility = if (isAdmin) View.VISIBLE else View.GONE
+        cardAdminSettings.visibility = if (isAdmin) View.VISIBLE else View.GONE
+        btnAdminClearMyHistory.visibility = if (isAdmin) View.VISIBLE else View.GONE
+        txtAccessHistoryLockNote.visibility = if (isAdmin) View.GONE else View.VISIBLE
+        btnToggleAdminMode.text = if (isAdmin) "🔒 管理者モードをOFFにする" else "🛡️ 管理者モードをONにする（パスワード認証）"
+        btnToggleAdminMode.setBackgroundColor(Color.parseColor(if (isAdmin) "#E11D48" else "#4C1D95"))
+
+        renderLoggedInSessionsUi()
+        renderAdminHistoryDevicesUi()
+        updateWindowSecurityFlag()
+    }
+
+    private fun promptEnableAdminMode() {
+        val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
+        db.collection("users").document(uid).collection("settings").document("security").get()
+            .addOnSuccessListener { snap ->
+                val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
+                if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
+                currentAdminNotice = snap.getString("notice") ?: ""
+                currentAdminVer = snap.getString("latestVersion") ?: "1.7.1"
+                val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
+                showAdminAuthPrompt(expectedHash)
+            }
+            .addOnFailureListener {
+                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this))
+            }
+    }
+
+    private fun showAdminAuthPrompt(expectedHash: String) {
+        val inp = EditText(this).apply {
+            hint = "管理者パスワードを入力"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
+        val builder = AlertDialog.Builder(this)
+            .setTitle("🛡️ 管理者モードへ切替")
+            .setMessage("全端末共通の管理者パスワードを入力してください。（画面共有には映りません）")
+            .setView(inp)
+            .setPositiveButton("ONにする") { _, _ ->
+                val uid = auth.currentUser?.uid
+                val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
+                val ok = (enteredHash == expectedHash)
+                if (uid != null) {
+                    val myId = DeviceInfoHelper.getDeviceId(this)
+                    val targetIds = (deviceList.map { it.id } + myId).distinct()
+                    targetIds.forEach { devId ->
+                        AccessSecurityManager.logAccessForDevice(
+                            uid, devId, DeviceInfoHelper.getDeviceNickname(this),
+                            if (ok) "🛡️ 管理者モード認証 成功" else "🛡️ 管理者モード認証 失敗",
+                            status = if (ok) "auth_success" else "auth_failed",
+                            authType = "admin", authSuccess = ok
+                        )
+                    }
+                }
+                if (ok) setAdminMode(true)
+                else toast("❌ 管理者パスワードが違います")
+            }
+            .setNegativeButton("キャンセル", null)
+        showSecurePasswordDialog(builder)
+    }
+
+    private fun saveAdminSettingsInline() {
+        val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
+        val noticeVal = editAdminNotice.text.toString().trim()
+        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.1" }
+        val secMap = mutableMapOf<String, Any>(
+            "notice" to noticeVal,
+            "latestVersion" to verVal,
+            "updatedAt" to FieldValue.serverTimestamp()
+        )
+        val nAdmin = editAdminNewAdminPass.text.toString().trim()
+        val newAdminHash = if (nAdmin.isNotEmpty()) AccessSecurityManager.hashAdminPassword(nAdmin) else ""
+        if (newAdminHash.isNotEmpty()) secMap["adminPassHash"] = newAdminHash
+        val nAccess = editAdminNewAccessPass.text.toString().trim()
+        val newAccessHash = if (nAccess.isNotEmpty()) AccessSecurityManager.hashAccessPassword(nAccess) else ""
+        if (newAccessHash.isNotEmpty()) secMap["accessPassHash"] = newAccessHash
+
+        db.collection("users").document(uid).collection("settings").document("security")
+            .set(secMap, SetOptions.merge())
+            .addOnSuccessListener {
+                currentAdminNotice = noticeVal
+                currentAdminVer = verVal
+                editAdminNewAccessPass.setText("")
+                editAdminNewAdminPass.setText("")
+                if (newAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, newAdminHash)
+                if (newAccessHash.isNotEmpty()) {
+                    AccessSecurityManager.updateSharedAccessPassHash(this, newAccessHash)
+                    sharedAccessPassHash = newAccessHash
+                    refreshServiceStatus()
+                }
+                toast("✅ 管理者設定を保存しました（全端末反映）")
+            }
+            .addOnFailureListener { e -> toast("❌ 保存失敗: ${e.message}") }
+    }
+
+    private fun renderLoggedInSessionsUi() {
+        val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+        val isAdmin = AccessSecurityManager.isAdminModeEnabled(this)
+        val sFmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
+
+        if (!isAdmin) {
+            adminSessionsContainer.visibility = View.GONE
+            txtLoggedInSessions.visibility = View.VISIBLE
+            if (sessionList.isEmpty()) {
+                txtLoggedInSessions.text = "ログイン中の他端末はまだありません"
+            } else {
+                txtLoggedInSessions.text = sessionList.take(10).joinToString("\n") { s ->
+                    val icon = if (s.online) "🟢" else "⚪"
+                    val kind = if (s.platform == "android") "📱アプリ" else "🌐Web"
+                    val me = if (s.id == mySessId) " (自分)" else ""
+                    val tStr = if (s.lastSeenMs > 0L) sFmt.format(Date(s.lastSeenMs)) else "--"
+                    "$icon $kind ${s.displayName}$me [${s.os.ifBlank { s.model }}] ($tStr)"
+                }
+            }
+            return
+        }
+
+        // 管理者モードON時はログイン中端末ごとに強制ログアウトボタンをインライン表示
+        txtLoggedInSessions.visibility = View.GONE
+        adminSessionsContainer.visibility = View.VISIBLE
+        adminSessionsContainer.removeAllViews()
+        if (sessionList.isEmpty()) {
+            adminSessionsContainer.addView(TextView(this).apply {
+                text = "ログイン中の端末はありません"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12f
+            })
+            return
+        }
+        sessionList.take(12).forEach { s ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 4, 0, 4)
+            }
+            val icon = if (s.online) "🟢" else "⚪"
+            val kind = if (s.platform == "android") "📱アプリ" else "🌐Web"
+            val me = if (s.id == mySessId) " (自分)" else ""
+            val tStr = if (s.lastSeenMs > 0L) sFmt.format(Date(s.lastSeenMs)) else "--"
+            row.addView(TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                text = "$icon $kind ${s.displayName}$me\n${s.os.ifBlank { s.model }} ($tStr)"
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 11f
+            })
+            if (s.id != mySessId) {
+                row.addView(Button(this).apply {
+                    text = "🚪強制ログアウト"
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#E11D48"))
+                    setOnClickListener {
+                        val uid = auth.currentUser?.uid ?: return@setOnClickListener
+                        db.collection("users").document(uid).collection("sessions").document(s.id)
+                            .set(mapOf("forceLogout" to true, "online" to false), SetOptions.merge())
+                            .addOnSuccessListener { toast("🚪 ${s.displayName} に強制ログアウト送信") }
+                    }
+                })
+            }
+            adminSessionsContainer.addView(row)
+        }
+    }
+
+    private fun renderAdminHistoryDevicesUi() {
+        adminHistoryDevicesContainer.removeAllViews()
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return
+        val myId = DeviceInfoHelper.getDeviceId(this)
+        val targets = if (deviceList.isNotEmpty()) deviceList.map { it.id to "${it.name} (${if (it.online) "🟢" else "⚪"} / 🔋${it.battery}%)" }
+        else listOf(myId to "この端末 (${Build.MODEL})")
+        targets.forEach { (devId, label) ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, 4, 0, 4)
+            }
+            row.addView(TextView(this).apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                text = "・$label"
+                setTextColor(Color.parseColor("#E2E8F0"))
+                textSize = 12f
+            })
+            row.addView(Button(this).apply {
+                text = "🗑️ 履歴消去"
+                textSize = 10f
+                setOnClickListener { clearAccessLogsAsAdmin(listOf(devId), label.substringBefore(" (")) }
+            })
+            adminHistoryDevicesContainer.addView(row)
+        }
+    }
+
+    private fun clearAccessLogsAsAdmin(deviceIds: List<String>, label: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
+        if (deviceIds.isEmpty()) return toast("対象端末がありません")
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ アクセス履歴の消去（管理者モード）")
+            .setMessage("$label のアクセス履歴をすべて消去しますか？")
+            .setPositiveButton("消去する") { _, _ ->
+                deviceIds.distinct().forEach { devId ->
+                    db.collection("users").document(uid).collection("devices").document(devId)
+                        .collection("access_logs").get().addOnSuccessListener { snaps ->
+                            snaps.documents.forEach { it.reference.delete() }
+                        }
+                }
+                toast("✅ $label のアクセス履歴を消去しました")
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private fun performLogout() {
         val uid = auth.currentUser?.uid
         val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
@@ -534,6 +824,7 @@ class MainActivity : AppCompatActivity() {
             db.collection("users").document(uid).collection("sessions").document(mySessId)
                 .set(mapOf("online" to false), SetOptions.merge())
         }
+        AccessSecurityManager.setAdminModeEnabled(this, false)
         stopService(Intent(this, LinkerService::class.java))
         clearListeners()
         auth.signOut()
@@ -593,8 +884,7 @@ class MainActivity : AppCompatActivity() {
         if (code.isBlank()) return
         db.collection("invites").document(code).set(mapOf("active" to false), SetOptions.merge())
             .addOnSuccessListener {
-                activeInviteCode = ""
-                activeInviteUrl = ""
+                activeInviteCode = ""; activeInviteUrl = ""
                 txtActiveInviteInfo.text = "有効な招待リンクはありません"
                 inviteActionRow.visibility = View.GONE
                 toast("🗑️ 招待リンクを無効化しました")
@@ -651,9 +941,7 @@ class MainActivity : AppCompatActivity() {
                     refreshServiceStatus()
                 }
             }
-            row.addView(info)
-            row.addView(btnToggleCtl)
-            row.addView(btnKick)
+            row.addView(info); row.addView(btnToggleCtl); row.addView(btnKick)
             hostActiveViewersContainer.addView(row)
         }
     }
@@ -700,198 +988,6 @@ class MainActivity : AppCompatActivity() {
         suppressSwitchEvents = false
         txtAccessPassState.text = if (enabled) "現在：🔒 ON（全端末共通パスワードを要求します）" else "現在：🔓 OFF（パスワード不要でアクセス可）"
         txtAccessPassState.setTextColor(Color.parseColor(if (enabled) "#10B981" else "#94A3B8"))
-    }
-
-    private fun promptAdminPasswordAndOpen() {
-        val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
-        db.collection("users").document(uid).collection("settings").document("security").get()
-            .addOnSuccessListener { snap ->
-                val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
-                if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
-                val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
-                val curNotice = snap.getString("notice") ?: ""
-                val curVer = snap.getString("latestVersion") ?: "1.7.0"
-                showAdminAuthPrompt(expectedHash, curNotice, curVer)
-            }
-            .addOnFailureListener {
-                showAdminAuthPrompt(AccessSecurityManager.getEffectiveAdminPassHash(this), "", "1.7.0")
-            }
-    }
-
-    private fun showAdminAuthPrompt(expectedHash: String, curNotice: String, curVer: String) {
-        val inp = EditText(this).apply {
-            hint = "管理者パスワードを入力"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        AlertDialog.Builder(this)
-            .setTitle("🛡️ 管理者認証")
-            .setMessage("全端末共通の管理者パスワードを入力してください。")
-            .setView(inp)
-            .setPositiveButton("開く") { _, _ ->
-                val uid = auth.currentUser?.uid
-                val enteredHash = AccessSecurityManager.hashAdminPassword(inp.text.toString().trim())
-                val ok = (enteredHash == expectedHash)
-                if (uid != null) {
-                    val myId = DeviceInfoHelper.getDeviceId(this)
-                    val targetIds = (deviceList.map { it.id } + myId).distinct()
-                    targetIds.forEach { devId ->
-                        AccessSecurityManager.logAccessForDevice(
-                            uid, devId, DeviceInfoHelper.getDeviceNickname(this),
-                            if (ok) "🛡️ 管理者パスワード認証 成功" else "🛡️ 管理者パスワード認証 失敗",
-                            status = if (ok) "auth_success" else "auth_failed",
-                            authType = "admin", authSuccess = ok
-                        )
-                    }
-                }
-                if (ok) showAdminPanelDialog(curNotice, curVer)
-                else toast("❌ 管理者パスワードが違います")
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
-    }
-
-    private fun showAdminPanelDialog(curNotice: String, curVer: String) {
-        val scroll = ScrollView(this)
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(42, 24, 42, 14)
-        }
-        val noticeEdit = EditText(this).apply { hint = "全端末向けお知らせバナー"; setText(curNotice) }
-        val verEdit = EditText(this).apply { hint = "推奨バージョン (例: 1.7.0)"; setText(curVer) }
-        val newAccessPassEdit = EditText(this).apply {
-            hint = "新しい共通アクセスパスワード（空欄で変更なし）"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-        val newAdminPassEdit = EditText(this).apply {
-            hint = "新しい管理者パスワード（空欄で変更なし）"
-            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
-        }
-
-        container.addView(TextView(this).apply { text = "📢 お知らせ" })
-        container.addView(noticeEdit)
-        container.addView(TextView(this).apply { text = "📦 推奨バージョン" })
-        container.addView(verEdit)
-        container.addView(TextView(this).apply { text = "🔐 全端末共通アクセスパスワード変更" })
-        container.addView(newAccessPassEdit)
-        container.addView(TextView(this).apply { text = "🛡️ 全端末共通 管理者パスワード変更" })
-        container.addView(newAdminPassEdit)
-
-        // ログイン中端末の強制ログアウト管理
-        container.addView(TextView(this).apply {
-            text = "\n🔑 ログイン中端末の管理（強制ログアウト）"
-            textSize = 14f
-            setPadding(0, 12, 0, 6)
-        })
-        val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
-        if (sessionList.isEmpty()) {
-            container.addView(TextView(this).apply { text = "セッション情報なし"; textSize = 12f })
-        } else {
-            sessionList.forEach { s ->
-                val mark = if (s.online) "🟢" else "⚪"
-                val meTag = if (s.id == mySessId) " (この端末)" else ""
-                container.addView(TextView(this).apply {
-                    text = "$mark ${s.displayName}$meTag [${s.os}]"
-                    textSize = 12f
-                    setPadding(0, 4, 0, 2)
-                })
-                if (s.id != mySessId) {
-                    container.addView(Button(this).apply {
-                        text = "🚪 強制ログアウトさせる"
-                        textSize = 11f
-                        setOnClickListener {
-                            val uid = auth.currentUser?.uid ?: return@setOnClickListener
-                            db.collection("users").document(uid).collection("sessions").document(s.id)
-                                .set(mapOf("forceLogout" to true, "online" to false), SetOptions.merge())
-                                .addOnSuccessListener { toast("🚪 ${s.displayName} に強制ログアウト送信") }
-                        }
-                    })
-                }
-            }
-        }
-
-        container.addView(TextView(this).apply {
-            text = "\n📜 アクセス履歴の管理（管理者専用）"
-            textSize = 14f
-            setPadding(0, 12, 0, 6)
-        })
-
-        val myId = DeviceInfoHelper.getDeviceId(this)
-        val targets = if (deviceList.isNotEmpty()) deviceList.map { it.id to "${it.name} (${if (it.online) "🟢" else "⚪"} / 🔋${it.battery}% / v${it.appVersion})" }
-        else listOf(myId to "この端末 (${Build.MODEL})")
-
-        targets.forEach { (devId, label) ->
-            container.addView(TextView(this).apply { text = "・$label"; textSize = 12f; setPadding(0, 6, 0, 2) })
-            container.addView(Button(this).apply {
-                text = "🗑️ この端末のアクセス履歴を消去"
-                textSize = 11f
-                setOnClickListener { clearAccessLogsAsAdmin(listOf(devId), label.substringBefore(" (")) }
-            })
-        }
-
-        container.addView(Button(this).apply {
-            text = "🗑️ 全端末のアクセス履歴を一括消去"
-            textSize = 12f
-            setBackgroundColor(Color.parseColor("#E11D48"))
-            setTextColor(Color.WHITE)
-            setOnClickListener {
-                val allIds = (deviceList.map { it.id } + myId).distinct()
-                clearAccessLogsAsAdmin(allIds, "全端末 (${allIds.size}台)")
-            }
-        })
-
-        scroll.addView(container)
-
-        AlertDialog.Builder(this)
-            .setTitle("🛡️ 管理者パネル")
-            .setView(scroll)
-            .setPositiveButton("保存") { _, _ ->
-                val uid = auth.currentUser?.uid ?: return@setPositiveButton toast("ログインしてください")
-                val secMap = mutableMapOf<String, Any>(
-                    "notice" to noticeEdit.text.toString().trim(),
-                    "latestVersion" to verEdit.text.toString().trim().ifEmpty { "1.7.0" },
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-                val nAdmin = newAdminPassEdit.text.toString().trim()
-                val newAdminHash = if (nAdmin.isNotEmpty()) AccessSecurityManager.hashAdminPassword(nAdmin) else ""
-                if (newAdminHash.isNotEmpty()) secMap["adminPassHash"] = newAdminHash
-                val nAccess = newAccessPassEdit.text.toString().trim()
-                val newAccessHash = if (nAccess.isNotEmpty()) AccessSecurityManager.hashAccessPassword(nAccess) else ""
-                if (newAccessHash.isNotEmpty()) secMap["accessPassHash"] = newAccessHash
-
-                db.collection("users").document(uid).collection("settings").document("security")
-                    .set(secMap, SetOptions.merge())
-                    .addOnSuccessListener {
-                        if (newAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, newAdminHash)
-                        if (newAccessHash.isNotEmpty()) {
-                            AccessSecurityManager.updateSharedAccessPassHash(this, newAccessHash)
-                            sharedAccessPassHash = newAccessHash
-                            refreshServiceStatus()
-                        }
-                        toast("✅ 管理者設定を保存しました（全端末に反映）")
-                    }
-                    .addOnFailureListener { e -> toast("❌ 保存失敗: ${e.message}") }
-            }
-            .setNegativeButton("閉じる", null)
-            .show()
-    }
-
-    private fun clearAccessLogsAsAdmin(deviceIds: List<String>, label: String) {
-        val uid = auth.currentUser?.uid ?: return
-        if (deviceIds.isEmpty()) return toast("対象端末がありません")
-        AlertDialog.Builder(this)
-            .setTitle("🗑️ アクセス履歴の消去（管理者）")
-            .setMessage("$label のアクセス履歴をすべて消去しますか？")
-            .setPositiveButton("消去する") { _, _ ->
-                deviceIds.distinct().forEach { devId ->
-                    db.collection("users").document(uid).collection("devices").document(devId)
-                        .collection("access_logs").get().addOnSuccessListener { snaps ->
-                            snaps.documents.forEach { it.reference.delete() }
-                        }
-                }
-                toast("✅ $label のアクセス履歴を消去しました")
-            }
-            .setNegativeButton("キャンセル", null)
-            .show()
     }
 
     private fun launchRemote(sessionMode: String, camFacing: String = "back") {
@@ -1005,6 +1101,7 @@ class MainActivity : AppCompatActivity() {
         val user = auth.currentUser
         loginCard.visibility = if (user == null) View.VISIBLE else View.GONE
         mainCard.visibility = if (user == null) View.GONE else View.VISIBLE
+        applyAdminModeUi()
         if (user == null) {
             hostAccessBanner.visibility = View.GONE
             clearListeners()
@@ -1075,7 +1172,7 @@ class MainActivity : AppCompatActivity() {
                     activeViewerCount = (d.getLong("activeViewerCount") ?: 0L).toInt(),
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.7.0"
+                    appVersion = d.getString("appVersion") ?: "1.7.1"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -1099,10 +1196,9 @@ class MainActivity : AppCompatActivity() {
             }
             if (deviceList.isNotEmpty()) spinnerDevices.setSelection(selectedTargetIndex)
             updateSelectedTargetText()
+            renderAdminHistoryDevicesUi()
         }
 
-        // ログイン中端末一覧をリアルタイム購読（＋管理者強制ログアウト監視）
-        val sFmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
         sessionsListener = db.collection("users").document(uid).collection("sessions")
             .addSnapshotListener { snaps, _ ->
                 val now = System.currentTimeMillis()
@@ -1130,20 +1226,9 @@ class MainActivity : AppCompatActivity() {
                 }
                 items.sortByDescending { (if (it.online) 1_000_000_000_000L else 0L) + it.lastSeenMs }
                 sessionList.clear(); sessionList.addAll(items)
-                if (items.isEmpty()) {
-                    txtLoggedInSessions.text = "ログイン中の他端末はまだありません"
-                } else {
-                    txtLoggedInSessions.text = items.take(10).joinToString("\n") { s ->
-                        val icon = if (s.online) "🟢" else "⚪"
-                        val kind = if (s.platform == "android") "📱アプリ" else "🌐Web"
-                        val me = if (s.id == mySessId) " (自分)" else ""
-                        val tStr = if (s.lastSeenMs > 0L) sFmt.format(Date(s.lastSeenMs)) else "--"
-                        "$icon $kind ${s.displayName}$me [${s.os.ifBlank { s.model }}] ($tStr)"
-                    }
-                }
+                renderLoggedInSessionsUi()
             }
 
-        // 有効な自分の招待リンクを監視
         myInviteListener = db.collection("invites").whereEqualTo("hostUid", uid)
             .addSnapshotListener { snaps, _ ->
                 val now = System.currentTimeMillis()
@@ -1161,18 +1246,22 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-        // 全端末共通のアクセス／管理者パスワードハッシュを購読
         securityListener = db.collection("users").document(uid).collection("settings").document("security")
             .addSnapshotListener { snap, _ ->
                 val h = snap?.getString("accessPassHash") ?: ""
                 val ah = snap?.getString("adminPassHash") ?: ""
+                currentAdminNotice = snap?.getString("notice") ?: ""
+                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.1"
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
                 AccessSecurityManager.updateSharedAdminPassHash(this, ah)
+                if (AccessSecurityManager.isAdminModeEnabled(this)) {
+                    if (!editAdminNotice.hasFocus()) editAdminNotice.setText(currentAdminNotice)
+                    if (!editAdminVer.hasFocus()) editAdminVer.setText(currentAdminVer)
+                }
                 updateSelectedTargetText()
             }
 
-        // この端末のアクセス履歴をリアルタイム購読
         val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
         accessLogsListener = db.collection("users").document(uid).collection("devices").document(myId)
             .collection("access_logs").orderBy("createdAt", Query.Direction.DESCENDING).limit(30)
@@ -1251,7 +1340,6 @@ class MainActivity : AppCompatActivity() {
         }
         if (!unlocked) return
 
-        // 表示中アプリ＆ブラウザURLカードの更新
         val appDisp = if (t.currentAppName.isNotBlank()) "📱 ${t.currentAppName} (${t.currentAppPkg})" else "📱 アプリ情報未取得（相手側でユーザー補助ONが必要）"
         txtTargetApp.text = appDisp
         if (t.currentBrowserUrl.isNotBlank()) {
@@ -1297,7 +1385,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.0" } catch (_: Exception) { "1.7.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.1" } catch (_: Exception) { "1.7.1" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
