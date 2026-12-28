@@ -302,7 +302,8 @@ async function initGuestInviteMode(code) {
     }
     guestAllowControl = !!inviteData.allowControl;
     const expTime = inviteData.expiresAtMs ? new Date(inviteData.expiresAtMs).toLocaleTimeString("ja-JP", { hour: "2-digit", minute: "2-digit" }) : "--";
-    $("guestInviteSubtitle").textContent = `接続先: ${inviteData.hostDeviceName || "スマホ"} ｜ ${guestAllowControl ? "🎮 操作OK" : "👀 見るだけ（ポインター可）"} ｜ ${expTime}まで有効`;
+    const invNamePrefix = inviteData.name ? `🏷️ ${inviteData.name} ｜ ` : "";
+    $("guestInviteSubtitle").textContent = `${invNamePrefix}接続先: ${inviteData.hostDeviceName || "スマホ"} ｜ ${guestAllowControl ? "🎮 操作OK" : "👀 見るだけ（ポインター可）"} ｜ ${expTime}まで有効`;
   } catch (e) {
     $("guestInviteSubtitle").textContent = "⚠️ 招待情報の読込に失敗（Firestoreの invites 公開ルールを確認してください）";
     $("guestJoinErr").textContent = e.message;
@@ -790,6 +791,7 @@ $("webInviteIssueBtn").onclick = async () => {
     durationLabel = `${dt.toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}まで`;
   }
 
+  const inviteName = ($("webInvNameInput")?.value || "").trim().slice(0, 40);
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
   for (let i = 0; i < 8; i++) code += chars[Math.floor(Math.random() * chars.length)];
@@ -798,6 +800,7 @@ $("webInviteIssueBtn").onclick = async () => {
       hostUid: currentUser.uid,
       hostDeviceId: d.id,
       hostDeviceName: d.name || d.model || "Android",
+      name: inviteName,
       allowControl,
       status: "active",
       active: true,
@@ -807,9 +810,10 @@ $("webInviteIssueBtn").onclick = async () => {
       createdAtMs: nowMs,
       createdAt: serverTimestamp()
     });
+    if ($("webInvNameInput")) $("webInvNameInput").value = "";
     const url = `${location.origin}${location.pathname}?invite=${code}`;
     navigator.clipboard?.writeText(url).catch(() => {});
-    showToast(`🎫 招待リンクを発行＆コピーしました！（${durationLabel}）`);
+    showToast(inviteName ? `🎫「${inviteName}」を発行＆コピーしました！（${durationLabel}）` : `🎫 招待リンクを発行＆コピーしました！（${durationLabel}）`);
   } catch (e) {
     showToast("招待発行失敗（Firestoreルール確認）: " + e.message);
   }
@@ -823,12 +827,24 @@ async function setInviteStatusWeb(code, newStatus) {
   } catch (e) { showToast("変更失敗: " + e.message); }
 }
 
-async function deleteInviteAdminWeb(code) {
+async function renameInviteWeb(code, currentName = "") {
+  if (!currentUser) return;
+  const input = prompt(`招待リンク (${code}) の名前を入力（空欄で名前なし・最大40文字）:`, currentName || "");
+  if (input === null) return;
+  const nextName = input.trim().slice(0, 40);
+  try {
+    await setDoc(doc(db, "invites", code), { name: nextName, updatedAt: serverTimestamp() }, { merge: true });
+    showToast(nextName ? `🏷️ 名前を「${nextName}」に変更しました` : "🏷️ 名前をクリアしました");
+  } catch (e) { showToast("名前変更失敗: " + e.message); }
+}
+
+async function deleteInviteAdminWeb(code, name = "") {
   if (!adminModeOn || !currentUser) return showToast("削除は管理者モードON時のみ可能です");
-  if (!confirm(`招待コード ${code} を削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。`)) return;
+  const disp = name ? `「${name}」(${code})` : `招待コード ${code}`;
+  if (!confirm(`${disp} を削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。`)) return;
   try {
     await deleteDoc(doc(db, "invites", code));
-    showToast(`🗑️ ${code} を削除・強制無効化しました`);
+    showToast(`🗑️ ${disp} を削除・強制無効化しました`);
   } catch (e) { showToast("削除失敗: " + e.message); }
 }
 
@@ -861,7 +877,9 @@ function renderWebInviteHistory() {
     const div = document.createElement("div");
     div.className = "item";
     div.style.padding = "9px 11px";
+    const nameLine = inv.name ? `<div style="font-weight:800;font-size:0.9rem;margin-bottom:3px">🏷️ ${escapeHtml(inv.name)}</div>` : "";
     div.innerHTML = `
+      ${nameLine}
       <div class="item-meta"><strong style="color:${statusColor}">${statusLabel} ｜ ${escapeHtml(inv.code)} (${inv.allowControl ? "🎮操作OK" : "👀見る専"})</strong><span>期限: ${expStr}</span></div>
       <div class="muted" style="font-size:0.75rem">${escapeHtml(inv.hostDeviceName || "")} ・ ${escapeHtml(inv.durationLabel || "")}</div>
       <div class="row mt inv-btn-row"></div>
@@ -882,9 +900,12 @@ function renderWebInviteHistory() {
       bRev.onclick = () => setInviteStatusWeb(inv.code, "revoked");
       row.append(bRes, bRev);
     }
+    const bRename = document.createElement("button"); bRename.className = "sm"; bRename.textContent = "✏️ 名前";
+    bRename.onclick = () => renameInviteWeb(inv.code, inv.name || "");
+    row.append(bRename);
     if (adminModeOn) {
       const bDel = document.createElement("button"); bDel.className = "sm danger"; bDel.textContent = "🗑️ 削除";
-      bDel.onclick = () => deleteInviteAdminWeb(inv.code);
+      bDel.onclick = () => deleteInviteAdminWeb(inv.code, inv.name || "");
       row.append(bDel);
     }
     if (!row.childElementCount) row.remove();

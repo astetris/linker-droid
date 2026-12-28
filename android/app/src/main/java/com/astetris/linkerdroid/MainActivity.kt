@@ -85,6 +85,7 @@ class MainActivity : AppCompatActivity() {
 
     data class InviteRecord(
         val code: String,
+        val name: String = "",
         val hostDeviceId: String,
         val hostDeviceName: String,
         val allowControl: Boolean,
@@ -135,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnInvModeDuration: Button
     private lateinit var btnInvModeUntil: Button
     private lateinit var btnInvTimePicker: Button
+    private lateinit var editInvName: EditText
     private lateinit var txtInviteDeleteLockNote: TextView
     private lateinit var btnAdminDeleteAllInvites: Button
     private lateinit var inviteHistoryContainer: LinearLayout
@@ -281,6 +283,7 @@ class MainActivity : AppCompatActivity() {
         btnInvModeDuration = findViewById(R.id.btnInvModeDuration)
         btnInvModeUntil = findViewById(R.id.btnInvModeUntil)
         btnInvTimePicker = findViewById(R.id.btnInvTimePicker)
+        editInvName = findViewById(R.id.editInvName)
         txtInviteDeleteLockNote = findViewById(R.id.txtInviteDeleteLockNote)
         btnAdminDeleteAllInvites = findViewById(R.id.btnAdminDeleteAllInvites)
         inviteHistoryContainer = findViewById(R.id.inviteHistoryContainer)
@@ -1078,6 +1081,7 @@ class MainActivity : AppCompatActivity() {
 
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val code = (1..8).map { chars.random() }.joinToString("")
+        val inviteName = editInvName.text.toString().trim().take(40)
         val myId = DeviceInfoHelper.getDeviceId(this)
         val myName = DeviceInfoHelper.getDeviceNickname(this)
         val inviteUrl = "${WEB_BASE_URL}?invite=$code"
@@ -1087,6 +1091,7 @@ class MainActivity : AppCompatActivity() {
                 "hostUid" to uid,
                 "hostDeviceId" to myId,
                 "hostDeviceName" to myName,
+                "name" to inviteName,
                 "allowControl" to invAllowControl,
                 "status" to "active",
                 "active" to true,
@@ -1097,9 +1102,11 @@ class MainActivity : AppCompatActivity() {
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).addOnSuccessListener {
+            editInvName.setText("")
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
                 .setPrimaryClip(ClipData.newPlainText("LinkerDroidInvite", inviteUrl))
-            toast("🎫 招待URLを発行＆コピーしました！（$durationLabel）")
+            val okMsg = if (inviteName.isNotEmpty()) "🎫「$inviteName」を発行＆コピーしました！（$durationLabel）" else "🎫 招待URLを発行＆コピーしました！（$durationLabel）"
+            toast(okMsg)
         }.addOnFailureListener { e ->
             toast("招待発行失敗（Firestoreルール確認）: ${e.message}")
         }
@@ -1126,15 +1133,41 @@ class MainActivity : AppCompatActivity() {
             .addOnFailureListener { e -> toast("変更失敗: ${e.message}") }
     }
 
+    private fun promptRenameInvite(inv: InviteRecord) {
+        val inp = EditText(this).apply {
+            hint = "リンク名（空欄で名前なし）"
+            setText(inv.name)
+            setSelection(text.length)
+            inputType = InputType.TYPE_CLASS_TEXT
+            maxLines = 1
+        }
+        AlertDialog.Builder(this)
+            .setTitle("✏️ 招待リンクの名前変更")
+            .setMessage("コード: ${inv.code}\nわかりやすい名前を付けられます（最大40文字）。")
+            .setView(inp)
+            .setPositiveButton("保存") { _, _ ->
+                val nextName = inp.text.toString().trim().take(40)
+                db.collection("invites").document(inv.code)
+                    .set(mapOf("name" to nextName, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
+                    .addOnSuccessListener {
+                        toast(if (nextName.isNotEmpty()) "🏷️ 名前を「$nextName」に変更しました" else "🏷️ 名前をクリアしました")
+                    }
+                    .addOnFailureListener { e -> toast("変更失敗: ${e.message}") }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private fun deleteInviteAsAdmin(inv: InviteRecord) {
         if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("削除は管理者モードON時のみ可能です")
+        val disp = if (inv.name.isNotBlank()) "「${inv.name}」(${inv.code})" else "招待コード ${inv.code}"
         AlertDialog.Builder(this)
             .setTitle("🗑️ 招待リンクを削除（強制無効化）")
-            .setMessage("招待コード ${inv.code} を履歴から削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。")
+            .setMessage("$disp を履歴から削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。")
             .setPositiveButton("削除する") { _, _ ->
                 WebRtcScreenHost.kickGuestsByInvite(inv.code, "管理者により招待リンクが削除されました")
                 db.collection("invites").document(inv.code).delete()
-                    .addOnSuccessListener { toast("🗑️ ${inv.code} を削除・強制無効化しました") }
+                    .addOnSuccessListener { toast("🗑️ $disp を削除・強制無効化しました") }
                     .addOnFailureListener { e -> toast("削除失敗: ${e.message}") }
             }
             .setNegativeButton("キャンセル", null)
@@ -1191,11 +1224,39 @@ class MainActivity : AppCompatActivity() {
                 lp.setMargins(0, 0, 0, 12)
                 layoutParams = lp
             }
-            box.addView(TextView(this).apply {
+            val headRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val titleCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            if (inv.name.isNotBlank()) {
+                titleCol.addView(TextView(this).apply {
+                    text = "🏷️ ${inv.name}"
+                    setTextColor(Color.parseColor("#F8FAFC"))
+                    textSize = 13f
+                    setTypeface(null, android.graphics.Typeface.BOLD)
+                })
+            }
+            titleCol.addView(TextView(this).apply {
                 text = "$statusBadge ｜ ${inv.code} ($permBadge)"
                 setTextColor(Color.parseColor(if (inv.status == "active" && !expired) "#10B981" else if (inv.status == "paused" && !expired) "#F59E0B" else "#94A3B8"))
                 textSize = 12f
             })
+            headRow.addView(titleCol)
+            headRow.addView(Button(this).apply {
+                text = "✏️ 名前"
+                textSize = 10f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(22, 6, 22, 6)
+                setTextColor(Color.parseColor("#E2E8F0"))
+                setBackgroundColor(Color.parseColor("#334155"))
+                setOnClickListener { promptRenameInvite(inv) }
+            })
+            box.addView(headRow)
             box.addView(TextView(this).apply {
                 text = "期限: $expStr (${inv.durationLabel.ifBlank { "設定済" }}) ｜ 対象: ${inv.hostDeviceName}"
                 setTextColor(Color.parseColor("#CBD5E1"))
@@ -1604,6 +1665,7 @@ AlertDialog.Builder(this)
                     val createdTs = (d.get("createdAt") as? Timestamp)?.toDate()?.time ?: (d.getLong("createdAtMs") ?: 0L)
                     InviteRecord(
                         code = d.id,
+                        name = d.getString("name") ?: "",
                         hostDeviceId = d.getString("hostDeviceId") ?: "",
                         hostDeviceName = d.getString("hostDeviceName") ?: "Android",
                         allowControl = d.getBoolean("allowControl") == true,
