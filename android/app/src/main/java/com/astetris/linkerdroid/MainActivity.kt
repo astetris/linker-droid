@@ -1475,7 +1475,7 @@ class MainActivity : AppCompatActivity() {
                         expiresAtMs = d.getLong("expiresAtMs") ?: 0L,
                         createdAtMs = createdTs
                     )
-                }?.sortedByDescending { it.createdAtMs } ?: emptyList()
+                }?.sortedByDescending { inv: InviteRecord -> inv.createdAtMs } ?: emptyList()
                 inviteList.clear()
                 inviteList.addAll(items)
                 renderInviteHistoryUi()
