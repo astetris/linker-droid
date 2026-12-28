@@ -1,9 +1,7 @@
-const CACHE_NAME = 'linkerdroid-web-v1.6.6-ui3';
+const CACHE_NAME = 'linkerdroid-web-v1.7.0';
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => {
-  e.waitUntil(
-    caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k))))
-  );
+  e.waitUntil(caches.keys().then((ks) => Promise.all(ks.map((k) => caches.delete(k)))));
   self.clients.claim();
 });
 self.addEventListener('fetch', (e) => {
