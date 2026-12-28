@@ -1195,10 +1195,10 @@ class MainActivity : AppCompatActivity() {
                         .show()
                     return@addOnSuccessListener
                 }
-                val labels = items.map { "${it["name"] ?: it["pkg"]} (${it["pkg"]})" }.toTypedArray()
+                val labels = items.map { item: Map<String, Any> -> "${it["name"] ?: it["pkg"]} (${it["pkg"]})" }.toTypedArray()
                 AlertDialog.Builder(this)
                     .setTitle("🚀 相手スマホで起動するアプリを選択")
-                    .setItems(labels) { _, idx ->
+                    .setItems(labels) { _, idx: Int ->
                         val pkg = items[idx]["pkg"] as? String ?: return@setItems
                         val name = items[idx]["name"] as? String ?: pkg
                         sendToTarget("launch_app", mapOf("pkg" to pkg))
