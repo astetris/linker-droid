@@ -74,6 +74,7 @@ object WebRtcScreenHost {
 
     var onHostUiUpdate: (() -> Unit)? = null
     var onAccessStateChanged: ((active: Boolean, viewerName: String, mode: String, viewOnly: Boolean) -> Unit)? = null
+    var onViewerDisconnected: ((viewerName: String, mode: String, byHost: Boolean, remainingCount: Int) -> Unit)? = null
 
     private class ViewerPeer(
         val sessionId: String,
@@ -337,6 +338,7 @@ object WebRtcScreenHost {
         if (context != null) loadPrefs(context)
         hostBgmEnabled = enabled
         savePrefs(context)
+        onHostUiUpdate?.invoke()
     }
 
     fun setHostAllowRemote(enabled: Boolean, context: Context? = null) {
@@ -346,6 +348,7 @@ object WebRtcScreenHost {
         rtcExecutor.execute {
             broadcastControl(JSONObject().put("type", "host_remote_allowed").put("enabled", enabled))
         }
+        onHostUiUpdate?.invoke()
     }
 
     fun setHostMic(context: Context, enabled: Boolean): Boolean {
@@ -416,7 +419,7 @@ object WebRtcScreenHost {
         try {
             p.sessionRef.set(mapOf("status" to "ended_by_host", "reason" to reason), SetOptions.merge())
         } catch (_: Throwable) {}
-        closeSinglePeerInternal(sessionId, notifyEnd = true)
+        closeSinglePeerInternal(sessionId, notifyEnd = true, byHost = true)
     }
 
     fun handleViewerLeave(sessionId: String) {
@@ -972,7 +975,7 @@ object WebRtcScreenHost {
         } catch (_: Throwable) {}
     }
 
-    private fun closeSinglePeerInternal(sessionId: String, notifyEnd: Boolean) {
+    private fun closeSinglePeerInternal(sessionId: String, notifyEnd: Boolean, byHost: Boolean = false) {
         val peer = peers.remove(sessionId) ?: return
         peer.viewerCandListener?.remove(); peer.viewerCandListener = null
         val oldCtrl = peer.controlChannel; peer.controlChannel = null
@@ -994,7 +997,10 @@ object WebRtcScreenHost {
         if (peers.values.any { it.sessionMode == "screen" }) {
             applyStreamConfigForCurrentViewers()
         }
-        refreshActiveSummary(notifyAlert = notifyEnd, endedViewer = peer.viewerName, endedMode = peer.sessionMode)
+        refreshActiveSummary(notifyAlert = false)
+        if (notifyEnd) {
+            onViewerDisconnected?.invoke(peer.viewerName, peer.sessionMode, byHost, peers.size)
+        }
     }
 
     private fun closeAllPeersInternal(notifyEnd: Boolean = true) {
