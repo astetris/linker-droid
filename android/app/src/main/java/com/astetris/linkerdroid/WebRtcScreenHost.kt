@@ -164,18 +164,20 @@ object WebRtcScreenHost {
     }
 
     fun getActiveViewersForFirestore(): List> {
-        val out: MutableList> = mutableListOf()
-        for (item in activeViewersSnapshot) {
-            val row: MutableMap<String, Any> = linkedMapOf()
-            row["sessionId"] = item.sessionId
-            row["viewerName"] = item.viewerName
-            row["sessionMode"] = item.sessionMode
-            row["viewOnly"] = item.viewOnly
-            row["canControl"] = (hostAllowRemoteControl && item.canControl && !item.viewOnly)
-            row["isGuest"] = item.isGuest
-            out.add(row)
+        val snapshot = activeViewersSnapshot
+        val items = mutableListOf>()
+        for (viewer in snapshot) {
+            val entry = linkedMapOf<String, Any>(
+                "sessionId" to viewer.sessionId,
+                "viewerName" to viewer.viewerName,
+                "sessionMode" to viewer.sessionMode,
+                "viewOnly" to viewer.viewOnly,
+                "canControl" to (hostAllowRemoteControl && viewer.canControl && !viewer.viewOnly),
+                "isGuest" to viewer.isGuest
+            )
+            items.add(entry)
         }
-        return out
+        return items
     }
 
     fun modeLabelForLog(mode: String, viewOnly: Boolean): String = when (mode) {
