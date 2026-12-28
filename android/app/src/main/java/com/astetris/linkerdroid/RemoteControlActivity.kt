@@ -2,14 +2,19 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.util.Base64
 import android.view.MotionEvent
 import android.view.View
@@ -48,6 +53,8 @@ import org.webrtc.SessionDescription
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileOutputStream
 import java.nio.ByteBuffer
 import java.util.Locale
 import kotlin.math.hypot
@@ -62,6 +69,12 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var screenContainer: FrameLayout
     private lateinit var surfaceView: SurfaceViewRenderer
     private lateinit var surfaceHostCam: SurfaceViewRenderer
+    private lateinit var privacyOverlay: LinearLayout
+    private lateinit var txtRemotePointer: TextView
+    private lateinit var barRcForeground: LinearLayout
+    private lateinit var txtRcForegroundApp: TextView
+    private lateinit var btnRcOpenFgUrl: Button
+
     private lateinit var txtStatus: TextView
     private lateinit var txtHint: TextView
     private lateinit var setupOverlay: ScrollView
@@ -87,6 +100,8 @@ class RemoteControlActivity : AppCompatActivity() {
     private lateinit var btnFps120: Button
 
     private lateinit var btnLiveMode: Button
+    private lateinit var btnLivePointer: Button
+    private lateinit var btnLiveShot: Button
     private lateinit var btnLiveBgm: Button
     private lateinit var btnLiveMic: Button
     private lateinit var btnLiveCam: Button
@@ -94,10 +109,11 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private var targetId = ""
     private var targetName = "Android"
-    private var sessionMode = "screen" // "screen" | "voice_call" | "video_call" | "camera_live"
+    private var sessionMode = "screen"
     private var accessPassHash = ""
     private var liveCamFacing = "back"
     private var activeSessionId = ""
+    private var currentFgUrl = ""
 
     private var peerConnection: PeerConnection? = null
     private var dataChannel: DataChannel? = null
@@ -111,9 +127,13 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private var sessionListener: ListenerRegistration? = null
     private var hostCandListener: ListenerRegistration? = null
+    private var targetDeviceListener: ListenerRegistration? = null
+    private var hidePointerRunnable: Runnable? = null
 
     private var viewOnlyMode = false
+    private var pointerMode = false
     private var hostAllowsRemote = true
+    private var hostPrivacyOn = false
     private var hostCamVisible = false
     private var pipExpanded = false
 
@@ -143,6 +163,7 @@ class RemoteControlActivity : AppCompatActivity() {
 
     private fun isCallOnly() = sessionMode == "voice_call" || sessionMode == "video_call"
     private fun isCameraLive() = sessionMode == "camera_live"
+    private fun myViewerName() = DeviceInfoHelper.getDeviceNickname(this)
 
     private val callGuardRunnable = object : Runnable {
         override fun run() {
@@ -211,10 +232,11 @@ class RemoteControlActivity : AppCompatActivity() {
                         runOnUiThread {
                             txtHint.visibility = View.GONE
                             val tag = when {
+                                hostPrivacyOn -> "🙈"
                                 isCameraLive() -> "📷"
                                 sessionMode == "video_call" -> "📹"
-                                isControlActive() -> "🎮"
-                                else -> "👀"
+                                pointerMode || !isControlActive() -> "🔴👀"
+                                else -> "🎮"
                             }
                             txtStatus.text = String.format(Locale.US, "%s %dx%d | %dfps | %.1fMbps", tag, bestW, bestH, bestFps, mbps)
                             updateSurfaceLayout()
@@ -242,6 +264,12 @@ class RemoteControlActivity : AppCompatActivity() {
         screenContainer = findViewById(R.id.screenContainer)
         surfaceView = findViewById(R.id.surfaceRemoteScreen)
         surfaceHostCam = findViewById(R.id.surfaceHostCam)
+        privacyOverlay = findViewById(R.id.privacyOverlay)
+        txtRemotePointer = findViewById(R.id.txtRemotePointer)
+        barRcForeground = findViewById(R.id.barRcForeground)
+        txtRcForegroundApp = findViewById(R.id.txtRcForegroundApp)
+        btnRcOpenFgUrl = findViewById(R.id.btnRcOpenFgUrl)
+
         txtStatus = findViewById(R.id.txtRcStatus)
         txtHint = findViewById(R.id.txtRcHint)
         setupOverlay = findViewById(R.id.setupOverlay)
@@ -275,6 +303,8 @@ class RemoteControlActivity : AppCompatActivity() {
         btnFps120 = findViewById(R.id.btnFps120)
 
         btnLiveMode = findViewById(R.id.btnLiveMode)
+        btnLivePointer = findViewById(R.id.btnLivePointer)
+        btnLiveShot = findViewById(R.id.btnLiveShot)
         btnLiveBgm = findViewById(R.id.btnLiveBgm)
         btnLiveMic = findViewById(R.id.btnLiveMic)
         btnLiveCam = findViewById(R.id.btnLiveCam)
@@ -288,32 +318,38 @@ class RemoteControlActivity : AppCompatActivity() {
         externalCallBlocked = CallStateGuard.isExternalCallActive(this, false)
 
         if (isCameraLive()) {
-            bgmEnabled = false
-            micEnabled = false
-            camEnabled = false
-            viewOnlyMode = true
+            bgmEnabled = false; micEnabled = false; camEnabled = false; viewOnlyMode = true
             btnOpenSetup.visibility = View.GONE
             liveCallToolbar.visibility = View.GONE
             rcControlBars.visibility = View.GONE
             cameraLiveBars.visibility = View.VISIBLE
         } else if (isCallOnly()) {
-            bgmEnabled = false
-            micEnabled = true
+            bgmEnabled = false; micEnabled = true
             camEnabled = (sessionMode == "video_call")
             viewOnlyMode = true
             btnOpenSetup.visibility = View.GONE
             btnLiveMode.visibility = View.GONE
+            btnLivePointer.visibility = View.GONE
+            btnLiveShot.visibility = View.GONE
             btnLiveBgm.visibility = View.GONE
         }
 
-        // ライブカメラ専用ボタン（前後切替＆ライブ映像シャッター保存）
+        // 相手の表示中アプリ＆ブラウザURLをリアルタイム購読
+        subscribeTargetForegroundInfo()
+        btnRcOpenFgUrl.setOnClickListener {
+            if (currentFgUrl.isNotBlank()) {
+                try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(currentFgUrl))) } catch (_: Throwable) {}
+            }
+        }
+
+        // ライブカメラ専用ボタン
         findViewById<Button>(R.id.btnCamLiveFlip).setOnClickListener {
             liveCamFacing = if (liveCamFacing == "back") "front" else "back"
             getSharedPreferences("linkerdroid_rtc_devices", MODE_PRIVATE).edit().putString("dev_${targetId}_liveCamFacing", liveCamFacing).apply()
             sendControl(JSONObject().put("type", "cam_flip"), null, emptyMap())
             Toast.makeText(this, "🔄 カメラを切り替えました (${if (liveCamFacing == "front") "前面" else "背面"})", Toast.LENGTH_SHORT).show()
         }
-        findViewById<Button>(R.id.btnCamLiveSnap).setOnClickListener { captureLiveFrameAndSave() }
+        findViewById<Button>(R.id.btnCamLiveSnap).setOnClickListener { captureLiveFrameAndSave(saveToGallery = false) }
 
         WebRtcCore.ensureInit(this)
         val eglCtx = WebRtcCore.eglBase(this).eglBaseContext
@@ -397,8 +433,15 @@ class RemoteControlActivity : AppCompatActivity() {
             viewOnlyMode = !viewOnlyMode
             saveDevicePrefs()
             refreshLiveBars()
-            Toast.makeText(this, if (viewOnlyMode) "👀 見るだけモード" else "🎮 遠隔操作モード", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, if (viewOnlyMode) "👀 見るだけモード（タップで赤ポインター）" else "🎮 遠隔操作モード", Toast.LENGTH_SHORT).show()
         }
+        btnLivePointer.setOnClickListener {
+            pointerMode = !pointerMode
+            refreshLiveBars()
+            Toast.makeText(this, if (pointerMode) "🔴 レーザーポインターON（画面タップで相手画面に指示）" else "ポインターOFF", Toast.LENGTH_SHORT).show()
+        }
+        btnLiveShot.setOnClickListener { captureLiveFrameAndSave(saveToGallery = true) }
+
         btnLiveBgm.setOnClickListener {
             bgmEnabled = !bgmEnabled
             bgmPlayer.muted = !bgmEnabled
@@ -461,6 +504,7 @@ class RemoteControlActivity : AppCompatActivity() {
             notifyLeaveAndClose()
             txtHint.visibility = View.GONE
             surfaceHostCam.visibility = View.GONE
+            privacyOverlay.visibility = View.GONE
             txtStatus.text = "接続設定を選んで開始"
             setupOverlay.visibility = View.VISIBLE
             refreshSetupUi()
@@ -488,20 +532,43 @@ class RemoteControlActivity : AppCompatActivity() {
 
         val editInput = findViewById<EditText>(R.id.editRcInput)
         findViewById<Button>(R.id.btnRcSendText).setOnClickListener {
-            if (!isControlActive()) return@setOnClickListener
+            if (!isControlActive()) return@setOnClickListener Toast.makeText(this, "見る専モードのため入力不可", Toast.LENGTH_SHORT).show()
             val txt = editInput.text.toString()
             if (txt.isNotEmpty()) {
                 sendControl(JSONObject().put("type", "text").put("text", txt), "remote_text", mapOf("text" to txt))
                 editInput.setText("")
             }
         }
+        findViewById<Button>(R.id.btnRcSendUrl).setOnClickListener {
+            var u = editInput.text.toString().trim()
+            if (u.isEmpty()) return@setOnClickListener Toast.makeText(this, "URLを入力してください", Toast.LENGTH_SHORT).show()
+            if (!u.startsWith("http://") && !u.startsWith("https://")) u = "https://$u"
+            sendFirestoreCommand("open_url", mapOf("url" to u))
+            editInput.setText("")
+            Toast.makeText(this, "🌐 相手スマホでURLを開きました", Toast.LENGTH_SHORT).show()
+        }
 
         surfaceView.setOnTouchListener { _, event ->
-            if (!isControlActive()) return@setOnTouchListener true
             val vw = surfaceView.width.toFloat(); val vh = surfaceView.height.toFloat()
-            if (vw <= 1f || vh <= 1f) return@setOnTouchListener true
+            if (vw <= 1f || vh <= 1f || isCallOnly() || isCameraLive()) return@setOnTouchListener true
             val rx = (event.x / vw).coerceIn(0f, 1f)
             val ry = (event.y / vh).coerceIn(0f, 1f)
+
+            // 見る専 or ポインターON時はレーザーポインターを送信（相手操作は一切しない）
+            val usePointer = pointerMode || !isControlActive()
+            if (usePointer) {
+                if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_UP) {
+                    val lbl = myViewerName()
+                    showLocalPointer(rx, ry, lbl)
+                    sendControl(
+                        JSONObject().put("type", "pointer").put("x", rx.toDouble()).put("y", ry.toDouble()).put("label", lbl),
+                        "remote_pointer",
+                        mapOf("x" to rx, "y" to ry, "label" to lbl)
+                    )
+                }
+                return@setOnTouchListener true
+            }
+
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> { downX = event.x; downY = event.y; downRx = rx; downRy = ry; downTime = System.currentTimeMillis() }
                 MotionEvent.ACTION_UP -> {
@@ -529,11 +596,8 @@ class RemoteControlActivity : AppCompatActivity() {
             val needPerms = mutableListOf<String>()
             if (!hasPerm(Manifest.permission.RECORD_AUDIO)) needPerms.add(Manifest.permission.RECORD_AUDIO)
             if (sessionMode == "video_call" && !hasPerm(Manifest.permission.CAMERA)) needPerms.add(Manifest.permission.CAMERA)
-            if (needPerms.isNotEmpty()) {
-                ActivityCompat.requestPermissions(this, needPerms.toTypedArray(), 403)
-            } else {
-                startWebRtcSession()
-            }
+            if (needPerms.isNotEmpty()) ActivityCompat.requestPermissions(this, needPerms.toTypedArray(), 403)
+            else startWebRtcSession()
         } else {
             setupOverlay.visibility = View.VISIBLE
             refreshSetupUi()
@@ -542,14 +606,59 @@ class RemoteControlActivity : AppCompatActivity() {
         mainHandler.postDelayed(callGuardRunnable, 1200L)
     }
 
-    // ライブカメラ映像の現在フレームを撮影して Firestore camera_snaps へ保存
-    private fun captureLiveFrameAndSave() {
+    private fun subscribeTargetForegroundInfo() {
+        val uid = auth.currentUser?.uid ?: return
+        if (targetId.isBlank() || isCameraLive()) return
+        targetDeviceListener = db.collection("users").document(uid).collection("devices").document(targetId)
+            .addSnapshotListener { snap, _ ->
+                if (snap == null || !snap.exists()) return@addSnapshotListener
+                val appName = snap.getString("currentAppName") ?: ""
+                val url = snap.getString("currentBrowserUrl") ?: ""
+                val priv = snap.getBoolean("privacyMode") == true
+                currentFgUrl = url
+                runOnUiThread {
+                    if (priv != hostPrivacyOn) {
+                        hostPrivacyOn = priv
+                        privacyOverlay.visibility = if (priv && !isCallOnly() && !isCameraLive()) View.VISIBLE else View.GONE
+                    }
+                    if (appName.isNotBlank() || url.isNotBlank()) {
+                        barRcForeground.visibility = View.VISIBLE
+                        txtRcForegroundApp.text = if (url.isNotBlank()) "📱 $appName ｜ 🌐 $url" else "📱 表示中: $appName"
+                        btnRcOpenFgUrl.visibility = if (url.isNotBlank()) View.VISIBLE else View.GONE
+                    } else {
+                        barRcForeground.visibility = View.GONE
+                    }
+                }
+            }
+    }
+
+    private fun showLocalPointer(rx: Float, ry: Float, label: String) {
+        runOnUiThread {
+            val sx = surfaceView.left + surfaceView.width * rx
+            val sy = surfaceView.top + surfaceView.height * ry
+            txtRemotePointer.text = "🔴 ${label.ifBlank { "ここ" }}"
+            txtRemotePointer.visibility = View.VISIBLE
+            txtRemotePointer.post {
+                val tx = (sx - txtRemotePointer.width / 2f).coerceIn(0f, (screenContainer.width - txtRemotePointer.width).coerceAtLeast(0).toFloat())
+                val ty = (sy - txtRemotePointer.height / 2f).coerceIn(0f, (screenContainer.height - txtRemotePointer.height).coerceAtLeast(0).toFloat())
+                txtRemotePointer.x = tx
+                txtRemotePointer.y = ty
+            }
+            hidePointerRunnable?.let { mainHandler.removeCallbacks(it) }
+            val r = Runnable { txtRemotePointer.visibility = View.GONE }
+            hidePointerRunnable = r
+            mainHandler.postDelayed(r, 2500L)
+        }
+    }
+
+    // ライブカメラシャッター(Firestore保存) または 画面共有ワンタップスクショ(端末ギャラリー保存)
+    private fun captureLiveFrameAndSave(saveToGallery: Boolean) {
         val uid = auth.currentUser?.uid ?: return
         if (remoteScreenTrack == null) {
-            Toast.makeText(this, "カメラ映像の受信待ちです", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "映像の受信待ちです", Toast.LENGTH_SHORT).show()
             return
         }
-        Toast.makeText(this, "📸 シャッター撮影中...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, if (saveToGallery) "📸 スクショ保存中..." else "📸 シャッター撮影中...", Toast.LENGTH_SHORT).show()
         var handled = false
         val listener = object : EglRenderer.FrameListener {
             override fun onFrame(bitmap: Bitmap?) {
@@ -558,32 +667,43 @@ class RemoteControlActivity : AppCompatActivity() {
                 mainHandler.post { try { surfaceView.removeFrameListener(this) } catch (_: Throwable) {} }
                 val bmp = bitmap ?: return
                 try {
-                    val out = ByteArrayOutputStream()
-                    bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
-                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                    val dataUrl = "data:image/jpeg;base64,$b64"
-                    db.collection("users").document(uid).collection("camera_snaps").add(
-                        mapOf(
-                            "facing" to liveCamFacing,
-                            "deviceName" to targetName,
-                            "imageData" to dataUrl,
-                            "createdAt" to FieldValue.serverTimestamp()
-                        )
-                    ).addOnSuccessListener {
-                        runOnUiThread { Toast.makeText(this@RemoteControlActivity, "✅ 写真を保存しました！（Web＆アプリ両方で確認可）", Toast.LENGTH_SHORT).show() }
-                    }.addOnFailureListener { e ->
-                        runOnUiThread { Toast.makeText(this@RemoteControlActivity, "保存失敗: ${e.message}", Toast.LENGTH_SHORT).show() }
+                    if (saveToGallery) {
+                        val fileName = "LinkerDroid_${System.currentTimeMillis()}.png"
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val cv = ContentValues().apply {
+                                put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/LinkerDroid")
+                            }
+                            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)
+                            if (uri != null) {
+                                contentResolver.openOutputStream(uri)?.use { os -> bmp.compress(Bitmap.CompressFormat.PNG, 100, os) }
+                            }
+                        } else {
+                            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "LinkerDroid").apply { mkdirs() }
+                            FileOutputStream(File(dir, fileName)).use { os -> bmp.compress(Bitmap.CompressFormat.PNG, 100, os) }
+                        }
+                        runOnUiThread { Toast.makeText(this@RemoteControlActivity, "✅ スクショを端末に保存しました！(Pictures/LinkerDroid)", Toast.LENGTH_LONG).show() }
+                    } else {
+                        val out = ByteArrayOutputStream()
+                        bmp.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        val dataUrl = "data:image/jpeg;base64,$b64"
+                        db.collection("users").document(uid).collection("camera_snaps").add(
+                            mapOf("facing" to liveCamFacing, "deviceName" to targetName, "imageData" to dataUrl, "createdAt" to FieldValue.serverTimestamp())
+                        ).addOnSuccessListener {
+                            runOnUiThread { Toast.makeText(this@RemoteControlActivity, "✅ 写真を保存しました！（Web＆アプリ両方で確認可）", Toast.LENGTH_SHORT).show() }
+                        }.addOnFailureListener { e ->
+                            runOnUiThread { Toast.makeText(this@RemoteControlActivity, "保存失敗: ${e.message}", Toast.LENGTH_SHORT).show() }
+                        }
                     }
                 } catch (t: Throwable) {
-                    runOnUiThread { Toast.makeText(this@RemoteControlActivity, "撮影失敗: ${t.message}", Toast.LENGTH_SHORT).show() }
+                    runOnUiThread { Toast.makeText(this@RemoteControlActivity, "保存失敗: ${t.message}", Toast.LENGTH_SHORT).show() }
                 }
             }
         }
-        try {
-            surfaceView.addFrameListener(listener, 1.0f)
-        } catch (t: Throwable) {
-            Toast.makeText(this, "撮影初期化エラー: ${t.message}", Toast.LENGTH_SHORT).show()
-        }
+        try { surfaceView.addFrameListener(listener, 1.0f) }
+        catch (t: Throwable) { Toast.makeText(this, "撮影初期化エラー: ${t.message}", Toast.LENGTH_SHORT).show() }
     }
 
     private fun prefKey(name: String) = "dev_${targetId}_$name"
@@ -669,7 +789,7 @@ class RemoteControlActivity : AppCompatActivity() {
         styleBtn(btnFps60, selFps == 60)
         styleBtn(btnFps120, selFps == 120)
 
-        val ctlLabel = if (viewOnlyMode) "👀 見るだけ" else "🎮 遠隔操作"
+        val ctlLabel = if (viewOnlyMode) "👀 見るだけ(ポインター可)" else "🎮 遠隔操作"
         val resLabel = if (selShortSide >= 1440) "原寸" else "${selShortSide}p"
         val note = if (externalCallBlocked) "\n📞 他アプリ通話中のためマイク・カメラ自動ロック中" else ""
         txtSetupSummary.text = "$ctlLabel / $resLabel ${selFps}fps / BGM:${if (bgmEnabled) "ON" else "OFF"} / 🎤:${if (micEnabled) "ON" else "OFF"} / 📷:${if (camEnabled) "ON" else "OFF"}$note"
@@ -684,17 +804,22 @@ class RemoteControlActivity : AppCompatActivity() {
             return
         }
         val active = isControlActive()
-        rcControlBars.visibility = if (active) View.VISIBLE else View.GONE
-        btnLiveMode.text = if (!hostAllowsRemote) "🔒閲覧専用" else if (viewOnlyMode) "👀見るだけ" else "🎮操作中"
-        styleBtn(btnLiveMode, active)
+        rcControlBars.visibility = if (isCallOnly()) View.GONE else View.VISIBLE
+        btnLiveMode.text = if (!hostAllowsRemote) "🔒見る専" else if (viewOnlyMode) "👀見る専" else "🎮操作"
+        styleBtn(btnLiveMode, active && !pointerMode)
+
+        btnLivePointer.text = if (pointerMode || !active) "🔴指す中" else "🔴指す"
+        styleBtn(btnLivePointer, pointerMode || !active, "#F43F5E")
+
+        styleBtn(btnLiveShot, true, "#F59E0B")
 
         btnLiveBgm.text = if (bgmEnabled) "🔊BGM" else "🔇BGM"
         styleBtn(btnLiveBgm, bgmEnabled, "#10B981")
 
-        btnLiveMic.text = if (externalCallBlocked) "📞通話中" else if (micEnabled) "🎤通話ON" else "🎤静音"
+        btnLiveMic.text = if (externalCallBlocked) "📞通話" else if (micEnabled) "🎤ON" else "🎤静音"
         styleBtn(btnLiveMic, !externalCallBlocked && micEnabled, "#10B981")
 
-        btnLiveCam.text = if (externalCallBlocked) "📞通話中" else if (camEnabled) "📷ON" else "📷OFF"
+        btnLiveCam.text = if (externalCallBlocked) "📞通話" else if (camEnabled) "📷ON" else "📷OFF"
         styleBtn(btnLiveCam, !externalCallBlocked && camEnabled, "#10B981")
         btnLiveCamFlip.visibility = if (!externalCallBlocked && camEnabled) View.VISIBLE else View.GONE
 
@@ -832,7 +957,6 @@ class RemoteControlActivity : AppCompatActivity() {
         }
         peerConnection = pc
 
-        // 0番目ビデオ：画面共有 or リアルタイムカメラ受信用
         if (!isCallOnly()) {
             pc.addTransceiver(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO, RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.RECV_ONLY))
         }
@@ -843,9 +967,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 val camTrack = camSess.start(this, camFront)
                 if (camTrack != null) {
                     viewerCamSession = camSess
-                    if (isCallOnly()) {
-                        try { camTrack.addSink(surfaceHostCam) } catch (_: Throwable) {}
-                    }
+                    if (isCallOnly()) try { camTrack.addSink(surfaceHostCam) } catch (_: Throwable) {}
                     viewerCamSender = pc.addTrack(camTrack, listOf("ld_vcam"))
                     try {
                         val p = viewerCamSender?.parameters
@@ -900,6 +1022,19 @@ class RemoteControlActivity : AppCompatActivity() {
                             hostAllowsRemote = j.optBoolean("enabled", true)
                             runOnUiThread { refreshLiveBars() }
                         }
+                        "privacy_mode" -> {
+                            hostPrivacyOn = j.optBoolean("enabled", false)
+                            runOnUiThread {
+                                privacyOverlay.visibility = if (hostPrivacyOn && !isCallOnly() && !isCameraLive()) View.VISIBLE else View.GONE
+                            }
+                        }
+                        "pointer" -> {
+                            showLocalPointer(
+                                j.optDouble("x", 0.5).toFloat(),
+                                j.optDouble("y", 0.5).toFloat(),
+                                j.optString("label", "")
+                            )
+                        }
                         "host_cam" -> {
                             hostCamVisible = j.optBoolean("enabled", false)
                             if (!hostCamVisible) hostNeedsCam = false
@@ -928,7 +1063,7 @@ class RemoteControlActivity : AppCompatActivity() {
                 override fun onBufferedAmountChange(p0: Long) {}
                 override fun onStateChange() {}
                 override fun onMessage(buffer: DataChannel.Buffer) {
-                    if (!bgmEnabled) return
+                    if (!bgmEnabled || hostPrivacyOn) return
                     try {
                         val arr = ByteArray(buffer.data.remaining())
                         buffer.data.get(arr)
@@ -957,7 +1092,7 @@ class RemoteControlActivity : AppCompatActivity() {
                                             "wantBgm" to (!isCallOnly() && !isCameraLive() && bgmEnabled),
                                             "wantVoice" to wantVoice,
                                             "sessionMode" to sessionMode,
-                                            "viewerName" to Build.MODEL,
+                                            "viewerName" to myViewerName(),
                                             "viewOnly" to viewOnlyMode,
                                             "passHash" to accessPassHash,
                                             "camFacing" to liveCamFacing
@@ -1044,7 +1179,7 @@ class RemoteControlActivity : AppCompatActivity() {
     }
 
     private fun sendNav(action: String) {
-        if (!isControlActive()) return
+        if (!isControlActive()) return Toast.makeText(this, "見る専モードのためナビ操作不可", Toast.LENGTH_SHORT).show()
         sendControl(JSONObject().put("type", "nav").put("action", action), "remote_nav", mapOf("action" to action))
     }
 
@@ -1061,12 +1196,8 @@ class RemoteControlActivity : AppCompatActivity() {
     private fun sendFirestoreCommand(type: String, payload: Map<String, Any>) {
         val uid = auth.currentUser?.uid ?: return
         val fullPayload = payload.toMutableMap()
-        if (accessPassHash.isNotEmpty() && !fullPayload.containsKey("passHash")) {
-            fullPayload["passHash"] = accessPassHash
-        }
-        if (!fullPayload.containsKey("viewerName")) {
-            fullPayload["viewerName"] = Build.MODEL
-        }
+        if (accessPassHash.isNotEmpty() && !fullPayload.containsKey("passHash")) fullPayload["passHash"] = accessPassHash
+        if (!fullPayload.containsKey("viewerName")) fullPayload["viewerName"] = myViewerName()
         db.collection("users").document(uid).collection("devices").document(targetId).collection("commands")
             .add(mapOf("type" to type, "payload" to fullPayload, "status" to "pending", "createdAt" to FieldValue.serverTimestamp()))
     }
@@ -1145,6 +1276,8 @@ class RemoteControlActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(callGuardRunnable)
+        hidePointerRunnable?.let { mainHandler.removeCallbacks(it) }
+        targetDeviceListener?.remove(); targetDeviceListener = null
         notifyLeaveAndClose()
         try { surfaceView.release() } catch (_: Throwable) {}
         try { surfaceHostCam.release() } catch (_: Throwable) {}

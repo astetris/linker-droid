@@ -19,8 +19,23 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 
 object DeviceInfoHelper {
+    private const val PREF_DEV = "linkerdroid_device_profile"
+    private const val KEY_NICKNAME = "device_nickname"
+
     fun getDeviceId(context: Context): String =
         Settings.Secure.getString(context.contentResolver, Settings.Secure.ANDROID_ID) ?: "android_device"
+
+    fun getDeviceNickname(context: Context): String {
+        val saved = context.applicationContext.getSharedPreferences(PREF_DEV, Context.MODE_PRIVATE)
+            .getString(KEY_NICKNAME, "")?.trim() ?: ""
+        return if (saved.isNotEmpty()) saved else Build.MODEL
+    }
+
+    fun setDeviceNickname(context: Context, nickname: String) {
+        context.applicationContext.getSharedPreferences(PREF_DEV, Context.MODE_PRIVATE).edit()
+            .putString(KEY_NICKNAME, nickname.trim())
+            .apply()
+    }
 
     fun getLocalIpAddress(): String {
         try {
@@ -78,15 +93,18 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.6.7" } catch (_: Exception) { "1.6.7" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.0" } catch (_: Exception) { "1.7.0" }
         val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         val dndOk = try { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted } catch (_: Exception) { false }
 
         val passEnabled = AccessSecurityManager.isAccessPassEnabled(context)
         val passHash = if (passEnabled) AccessSecurityManager.getEffectiveAccessPassHash(context) else ""
+        val nick = getDeviceNickname(context)
+        val displayName = if (nick != Build.MODEL) "$nick (${Build.MODEL})" else "${Build.MANUFACTURER} ${Build.MODEL}"
 
         return hashMapOf(
-            "name" to "${Build.MANUFACTURER} ${Build.MODEL}",
+            "name" to displayName,
+            "nickname" to nick,
             "model" to Build.MODEL,
             "androidVersion" to Build.VERSION.RELEASE,
             "appVersion" to verName,
@@ -106,7 +124,11 @@ object DeviceInfoHelper {
             "volRing" to audio.getStreamVolume(AudioManager.STREAM_RING),
             "volRingMax" to audio.getStreamMaxVolume(AudioManager.STREAM_RING),
             "screenSharing" to WebRtcScreenHost.isCapturing,
+            "privacyMode" to WebRtcScreenHost.privacyMode,
             "remoteControlReady" to (LinkerAccessibilityService.instance != null),
+            "currentAppPkg" to LinkerAccessibilityService.currentAppPkg,
+            "currentAppName" to LinkerAccessibilityService.currentAppName,
+            "currentBrowserUrl" to LinkerAccessibilityService.currentBrowserUrl,
             "permCamera" to hasPerm(context, Manifest.permission.CAMERA),
             "permMic" to hasPerm(context, Manifest.permission.RECORD_AUDIO),
             "permNotifListener" to isNotifListenerEnabled(context),
@@ -122,6 +144,7 @@ object DeviceInfoHelper {
             "activeViewerCount" to WebRtcScreenHost.activeViewerCount,
             "activeViewerName" to WebRtcScreenHost.activeViewerName,
             "activeSessionMode" to WebRtcScreenHost.activeSessionMode,
+            "activeViewers" to WebRtcScreenHost.getActiveViewersForFirestore(),
             "online" to true
         )
     }

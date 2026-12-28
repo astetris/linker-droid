@@ -36,6 +36,7 @@ import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import com.google.firebase.Timestamp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -58,7 +59,7 @@ class LinkerService : Service() {
     companion object {
         const val CHANNEL_ID = "linkerdroid_service"
         const val CHANNEL_ACCESS_ID = "linkerdroid_access_alert"
-        const val NOTIF_ID = 1001 // 通知は常にこの1件のみを切り替えて表示
+        const val NOTIF_ID = 1001
         const val PORT = 8080
         const val ACTION_STOP_ALARM = "com.astetris.linkerdroid.STOP_ALARM"
         const val ACTION_START_SCREEN = "com.astetris.linkerdroid.START_SCREEN"
@@ -68,6 +69,7 @@ class LinkerService : Service() {
         const val ACTION_TOGGLE_REMOTE = "com.astetris.linkerdroid.TOGGLE_REMOTE"
         const val ACTION_TOGGLE_BGM = "com.astetris.linkerdroid.TOGGLE_BGM"
         const val ACTION_TOGGLE_PASS = "com.astetris.linkerdroid.TOGGLE_PASS"
+        const val ACTION_TOGGLE_PRIVACY = "com.astetris.linkerdroid.TOGGLE_PRIVACY"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
 
@@ -84,8 +86,15 @@ class LinkerService : Service() {
     private var cmdListener: ListenerRegistration? = null
     private var alertListener: ListenerRegistration? = null
     private var securityListener: ListenerRegistration? = null
+    private var sessionsListener: ListenerRegistration? = null
+    private var invitesListener: ListenerRegistration? = null
+    private val inviteCmdListeners = mutableMapOf<String, ListenerRegistration>()
+    private val knownOnlineSessions = mutableSetOf<String>()
+    private var sessionsInitialized = false
+
     private var alarmPlayer: MediaPlayer? = null
     private var flashJob: Job? = null
+    private var fgSyncJob: Job? = null
     private var tts: TextToSpeech? = null
     private var ttsReady = false
 
@@ -93,6 +102,7 @@ class LinkerService : Service() {
     private var batHighThreshold = 80
     private var lowAlertSent = false
     private var highAlertSent = false
+
     @Volatile private var disconnectBannerTitle: String? = null
     @Volatile private var disconnectBannerBody: String? = null
     private var clearDisconnectRunnable: Runnable? = null
@@ -103,18 +113,26 @@ class LinkerService : Service() {
         super.onCreate()
         WebRtcScreenHost.loadPrefs(this)
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        // 旧バージョンの2件目通知が残っていれば確実に消去
         nm.cancel(1003)
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ID, "リンカードロイド常駐", NotificationManager.IMPORTANCE_LOW)
         )
         nm.createNotificationChannel(
             NotificationChannel(CHANNEL_ACCESS_ID, "アクセス検知・状態切替通知", NotificationManager.IMPORTANCE_HIGH).apply {
-                description = "アクセスされた瞬間に常駐通知をアラート表示へ切り替えます"
+                description = "接続・切断時に常駐通知をポップアップ表示へ切り替えます"
                 enableVibration(true)
             }
         )
         tts = TextToSpeech(this) { s -> if (s == TextToSpeech.SUCCESS) { tts?.language = Locale.JAPANESE; ttsReady = true } }
+
+        // フォアグラウンドアプリ＆ブラウザURL変化時にデバウンス即時同期
+        LinkerAccessibilityService.onForegroundChanged = {
+            fgSyncJob?.cancel()
+            fgSyncJob = scope.launch {
+                delay(1100L)
+                auth.currentUser?.uid?.let { pushNow(it) }
+            }
+        }
 
         WebRtcScreenHost.onAccessStateChanged = { active, viewerName, mode, viewOnly ->
             if (active) {
@@ -177,20 +195,20 @@ class LinkerService : Service() {
         val remoteAllowed = WebRtcScreenHost.hostAllowRemoteControl
         val bgmOn = WebRtcScreenHost.hostBgmEnabled
         val passOn = AccessSecurityManager.isAccessPassEnabled(this)
+        val privOn = WebRtcScreenHost.privacyMode
 
-        // 1つ目（常時表示）：見る専 ⇔ 操作許可（どちらか片方のみ表示）
         val remoteBtnLabel = if (remoteAllowed) "👀 見る専へ" else "👆 操作許可"
         val remotePi = serviceActionIntent(31, ACTION_TOGGLE_REMOTE)
-        // 2つ目候補：BGM切替
         val bgmBtnLabel = if (bgmOn) "🔇 BGMオフ" else "🔊 BGMオン"
         val bgmPi = serviceActionIntent(32, ACTION_TOGGLE_BGM)
-        // 3つ目候補：パスワード保護切替
         val passBtnLabel = if (passOn) "🔓 パスOFF" else "🔒 パスON"
         val passPi = serviceActionIntent(33, ACTION_TOGGLE_PASS)
+        val privBtnLabel = if (privOn) "👁️ 画面表示" else "🙈 画面隠す"
+        val privPi = serviceActionIntent(34, ACTION_TOGGLE_PRIVACY)
 
-        val stateLine = "${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
+        val privTag = if (privOn) "🙈隠し中 | " else ""
+        val stateLine = "$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
 
-        // ① 切断直後の一時ポップアップ表示（接続時と同じ高優先度チャンネルで表示）
         val discTitle = disconnectBannerTitle
         val discBody = disconnectBannerBody
         if (discTitle != null && discBody != null) {
@@ -204,10 +222,10 @@ class LinkerService : Service() {
                 .setContentIntent(openIntent)
                 .addAction(0, remoteBtnLabel, remotePi)
             if (WebRtcScreenHost.isSessionActive) {
-                b.addAction(0, bgmBtnLabel, bgmPi)
+                b.addAction(0, privBtnLabel, privPi)
                 b.addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
             } else if (WebRtcScreenHost.isCapturing) {
-                b.addAction(0, passBtnLabel, passPi)
+                b.addAction(0, privBtnLabel, privPi)
                 b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
             } else {
                 b.addAction(0, passBtnLabel, passPi)
@@ -216,7 +234,6 @@ class LinkerService : Service() {
             return b.build()
         }
 
-        // ② アクセス中（接続中）
         if (WebRtcScreenHost.isSessionActive) {
             val viewer = WebRtcScreenHost.activeViewerName.ifBlank { "別端末" }
             val lbl = WebRtcScreenHost.modeLabelForLog(WebRtcScreenHost.activeSessionMode, WebRtcScreenHost.activeViewOnly)
@@ -229,15 +246,16 @@ class LinkerService : Service() {
                 .setOnlyAlertOnce(!alertMode)
                 .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
+                .addAction(0, privBtnLabel, privPi)
                 .addAction(0, remoteBtnLabel, remotePi)
-                .addAction(0, bgmBtnLabel, bgmPi)
                 .addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
                 .build()
         }
 
-        // ③ 画面共有ON（待機中） / 常駐ON（待機中）
         val ip = DeviceInfoHelper.getLocalIpAddress()
-        val title = if (WebRtcScreenHost.isCapturing) "🖥️ リンカードロイド 画面共有中" else "リンカードロイド 稼働中"
+        val title = if (WebRtcScreenHost.isCapturing) {
+            if (privOn) "🙈 プライバシー隠し中（画面共有）" else "🖥️ リンカードロイド 画面共有中"
+        } else "リンカードロイド 稼働中"
         val lanStr = if (ip.isNotEmpty()) "LAN: $ip:$PORT" else "オンライン待機中"
         val b = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
@@ -247,11 +265,12 @@ class LinkerService : Service() {
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
             .addAction(0, remoteBtnLabel, remotePi)
-            .addAction(0, passBtnLabel, passPi)
 
         if (WebRtcScreenHost.isCapturing) {
+            b.addAction(0, privBtnLabel, privPi)
             b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
         } else {
+            b.addAction(0, passBtnLabel, passPi)
             b.addAction(0, bgmBtnLabel, bgmPi)
         }
         return b.build()
@@ -284,9 +303,7 @@ class LinkerService : Service() {
                 WebRtcScreenHost.setHostAllowRemote(next, this)
                 updateSingleNotification(false)
                 pushNow(user.uid)
-                mainHandler.post {
-                    Toast.makeText(this, if (next) "👆 遠隔操作を許可しました" else "👀 見る専モードに切り替えました", Toast.LENGTH_SHORT).show()
-                }
+                mainHandler.post { Toast.makeText(this, if (next) "👆 遠隔操作を許可しました" else "👀 見る専モードに切り替えました", Toast.LENGTH_SHORT).show() }
                 return START_STICKY
             }
             ACTION_TOGGLE_BGM -> {
@@ -294,9 +311,7 @@ class LinkerService : Service() {
                 WebRtcScreenHost.setHostBgm(next, this)
                 updateSingleNotification(false)
                 pushNow(user.uid)
-                mainHandler.post {
-                    Toast.makeText(this, if (next) "🔊 BGM送信をONにしました" else "🔇 BGM送信をOFFにしました", Toast.LENGTH_SHORT).show()
-                }
+                mainHandler.post { Toast.makeText(this, if (next) "🔊 BGM送信をONにしました" else "🔇 BGM送信をOFFにしました", Toast.LENGTH_SHORT).show() }
                 return START_STICKY
             }
             ACTION_TOGGLE_PASS -> {
@@ -305,9 +320,15 @@ class LinkerService : Service() {
                 WebRtcScreenHost.onHostUiUpdate?.invoke()
                 updateSingleNotification(false)
                 pushNow(user.uid)
-                mainHandler.post {
-                    Toast.makeText(this, if (next) "🔒 共通パスワード保護をONにしました" else "🔓 パスワード保護をOFFにしました", Toast.LENGTH_SHORT).show()
-                }
+                mainHandler.post { Toast.makeText(this, if (next) "🔒 共通パスワード保護をONにしました" else "🔓 パスワード保護をOFFにしました", Toast.LENGTH_SHORT).show() }
+                return START_STICKY
+            }
+            ACTION_TOGGLE_PRIVACY -> {
+                val next = !WebRtcScreenHost.privacyMode
+                WebRtcScreenHost.setPrivacyMode(next)
+                updateSingleNotification(false)
+                pushNow(user.uid)
+                mainHandler.post { Toast.makeText(this, if (next) "🙈 プライバシー隠しをONにしました（画面・BGM一時非表示）" else "👁️ プライバシー隠しを解除しました", Toast.LENGTH_SHORT).show() }
                 return START_STICKY
             }
             ACTION_REFRESH_FGS -> {
@@ -380,18 +401,11 @@ class LinkerService : Service() {
             fileServer = LocalFileServer(this, PORT, token).also { it.start() }
             startAlertSettingsListener(uid)
             startSecurityListener(uid)
+            startSessionsListener(uid)
+            startInviteListener(uid)
             startHeartbeat(uid, token)
             startCallGuardLoop()
             startCommandListener(uid)
-        }
-    }
-
-    private fun startCallGuardLoop() {
-        scope.launch {
-            while (isActive && isRunning) {
-                WebRtcScreenHost.enforceExternalCallGuard(this@LinkerService)
-                delay(1500)
-            }
         }
     }
 
@@ -407,6 +421,103 @@ class LinkerService : Service() {
             }
     }
 
+    // ログイン中端末の監視（新規ログイン検知 ＋ 管理者からの強制ログアウト）
+    private fun startSessionsListener(uid: String) {
+        sessionsListener?.remove()
+        val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+        sessionsInitialized = false
+        knownOnlineSessions.clear()
+
+        sessionsListener = db.collection("users").document(uid).collection("sessions")
+            .addSnapshotListener { snaps, _ ->
+                if (snaps == null) return@addSnapshotListener
+                val now = System.currentTimeMillis()
+                val activeNow = mutableSetOf<String>()
+                for (doc in snaps.documents) {
+                    if (doc.id == mySessId && doc.getBoolean("forceLogout") == true) {
+                        doc.reference.set(mapOf("forceLogout" to false, "online" to false), SetOptions.merge())
+                        mainHandler.post {
+                            Toast.makeText(this, "🛡️ 管理者からログアウトされました", Toast.LENGTH_LONG).show()
+                            auth.signOut()
+                            stopSelf()
+                        }
+                        return@addSnapshotListener
+                    }
+                    val ts = (doc.get("lastSeen") as? Timestamp)?.toDate()?.time ?: 0L
+                    val isOnline = (doc.getBoolean("online") == true) && (now - ts < 120_000L)
+                    if (isOnline && doc.id != mySessId) {
+                        activeNow.add(doc.id)
+                        if (sessionsInitialized && !knownOnlineSessions.contains(doc.id)) {
+                            val label = doc.getString("displayName") ?: doc.getString("model") ?: "別端末"
+                            mainHandler.post {
+                                Toast.makeText(this, "🔔 ログイン検知：$label", Toast.LENGTH_LONG).show()
+                            }
+                        }
+                    }
+                }
+                knownOnlineSessions.clear()
+                knownOnlineSessions.addAll(activeNow)
+                sessionsInitialized = true
+            }
+    }
+
+    // ワンタイム招待リンク（ゲスト視聴）の接続要求を監視
+    private fun startInviteListener(uid: String) {
+        invitesListener?.remove()
+        val myId = DeviceInfoHelper.getDeviceId(this)
+        invitesListener = db.collection("invites").whereEqualTo("hostUid", uid)
+            .addSnapshotListener { snaps, _ ->
+                val activeCodes = mutableSetOf<String>()
+                val now = System.currentTimeMillis()
+                snaps?.documents?.forEach { doc ->
+                    val active = doc.getBoolean("active") == true
+                    val devId = doc.getString("hostDeviceId") ?: ""
+                    val exp = doc.getLong("expiresAtMs") ?: 0L
+                    val allowCtl = doc.getBoolean("allowControl") == true
+                    if (active && devId == myId && (exp == 0L || exp > now)) {
+                        val code = doc.id
+                        activeCodes.add(code)
+                        if (!inviteCmdListeners.containsKey(code)) {
+                            inviteCmdListeners[code] = doc.reference.collection("commands")
+                                .whereEqualTo("status", "pending")
+                                .addSnapshotListener { cmdSnaps, _ ->
+                                    cmdSnaps?.documents?.forEach { cdoc ->
+                                        val ctype = cdoc.getString("type") ?: return@forEach
+                                        @Suppress("UNCHECKED_CAST")
+                                        val pl = cdoc.get("payload") as? Map<String, Any> ?: emptyMap()
+                                        cdoc.reference.update("status", "done")
+                                        when (ctype) {
+                                            "guest_join" -> {
+                                                val sid = pl["sessionId"] as? String ?: return@forEach
+                                                val vname = pl["viewerName"] as? String ?: "ゲスト"
+                                                val bgm = (pl["wantBgm"] as? Boolean) ?: true
+                                                WebRtcScreenHost.handleGuestJoin(this, uid, code, sid, vname, allowCtl, bgm)
+                                            }
+                                            "guest_leave" -> {
+                                                WebRtcScreenHost.handleViewerLeave(pl["sessionId"] as? String ?: "")
+                                            }
+                                        }
+                                    }
+                                }
+                        }
+                    }
+                }
+                val toRemove = inviteCmdListeners.keys - activeCodes
+                toRemove.forEach { code ->
+                    inviteCmdListeners.remove(code)?.remove()
+                }
+            }
+    }
+
+    private fun startCallGuardLoop() {
+        scope.launch {
+            while (isActive && isRunning) {
+                WebRtcScreenHost.enforceExternalCallGuard(this@LinkerService)
+                delay(1500)
+            }
+        }
+    }
+
     private fun startAlertSettingsListener(uid: String) {
         alertListener?.remove()
         alertListener = db.collection("users").document(uid).collection("settings").document("alerts")
@@ -420,12 +531,28 @@ class LinkerService : Service() {
 
     private fun startHeartbeat(uid: String, token: String) {
         val deviceId = DeviceInfoHelper.getDeviceId(this)
+        val sessId = "and_$deviceId"
         scope.launch {
             while (isActive && isRunning) {
                 try {
                     val data = DeviceInfoHelper.collectStatus(this@LinkerService, PORT, token).toMutableMap()
                     data["lastSeen"] = FieldValue.serverTimestamp()
                     db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
+
+                    val nick = DeviceInfoHelper.getDeviceNickname(this@LinkerService)
+                    db.collection("users").document(uid).collection("sessions").document(sessId).set(
+                        mapOf(
+                            "displayName" to nick,
+                            "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                            "platform" to "android",
+                            "os" to "Android ${Build.VERSION.RELEASE}",
+                            "online" to true,
+                            "activeTarget" to "",
+                            "lastSeen" to FieldValue.serverTimestamp()
+                        ),
+                        SetOptions.merge()
+                    )
+
                     checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
                     updateSingleNotification(alertMode = false)
                 } catch (_: Exception) {}
@@ -471,7 +598,6 @@ class LinkerService : Service() {
         val passHash = payload["passHash"] as? String
         val viewerName = payload["viewerName"] as? String ?: "別端末"
 
-        // webrtc_join は内部で詳細エラー返却するためここでは除外、leave/refreshも許可
         val skipGuard = (type == "webrtc_join" || type == "webrtc_leave" || type == "refresh_status")
         if (!skipGuard && !AccessSecurityManager.verifyAccessHash(this, passHash)) {
             AccessSecurityManager.logAccess(this, uid, viewerName, "🔒 パスワード不一致 ($type)", "auth_failed", authType = "access", authSuccess = false)
@@ -500,6 +626,45 @@ class LinkerService : Service() {
                 )
             }
             "webrtc_leave" -> WebRtcScreenHost.handleViewerLeave(payload["sessionId"] as? String ?: "")
+            "set_viewer_control" -> {
+                val sid = payload["sessionId"] as? String ?: return
+                val allowed = payload["allowed"] as? Boolean ?: true
+                WebRtcScreenHost.setViewerCanControl(sid, allowed)
+                pushNow(uid)
+            }
+            "kick_viewer" -> {
+                val sid = payload["sessionId"] as? String ?: return
+                val reason = payload["reason"] as? String ?: "管理者・ホストにより切断されました"
+                WebRtcScreenHost.kickViewerById(sid, reason)
+                pushNow(uid)
+            }
+            "set_privacy" -> {
+                val enabled = payload["enabled"] as? Boolean ?: false
+                WebRtcScreenHost.setPrivacyMode(enabled)
+                updateSingleNotification(false)
+                pushNow(uid)
+            }
+            "remote_pointer" -> {
+                val x = (payload["x"] as? Number)?.toFloat() ?: return
+                val y = (payload["y"] as? Number)?.toFloat() ?: return
+                val lbl = (payload["label"] as? String)?.ifBlank { viewerName } ?: viewerName
+                LinkerAccessibilityService.instance?.showLaserPointer(x, y, lbl)
+            }
+            "launch_app" -> {
+                val pkg = payload["pkg"] as? String ?: return
+                AccessSecurityManager.logAccess(this, uid, viewerName, "▶ アプリ起動 ($pkg)", "exec")
+                mainHandler.post {
+                    try {
+                        val launch = packageManager.getLaunchIntentForPackage(pkg)
+                        if (launch != null) {
+                            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            startActivity(launch)
+                        } else {
+                            Toast.makeText(this, "アプリを起動できません: $pkg", Toast.LENGTH_SHORT).show()
+                        }
+                    } catch (_: Throwable) {}
+                }
+            }
             "wake_screen" -> WebRtcScreenHost.wakeScreen(this)
             "remote_tap" -> if (WebRtcScreenHost.hostAllowRemoteControl) {
                 val x = (payload["x"] as? Number)?.toFloat() ?: return
@@ -671,14 +836,22 @@ class LinkerService : Service() {
     override fun onDestroy() {
         isRunning = false
         clearDisconnectBanner()
+        fgSyncJob?.cancel()
+        LinkerAccessibilityService.onForegroundChanged = null
         WebRtcScreenHost.onAccessStateChanged = null
         WebRtcScreenHost.onViewerDisconnected = null
         WebRtcScreenHost.stopCapture()
         stopFindAlarm()
-        cmdListener?.remove(); alertListener?.remove(); securityListener?.remove(); fileServer?.stop(); tts?.stop(); tts?.shutdown()
+        cmdListener?.remove(); alertListener?.remove(); securityListener?.remove()
+        sessionsListener?.remove(); invitesListener?.remove()
+        inviteCmdListeners.values.forEach { it.remove() }; inviteCmdListeners.clear()
+        fileServer?.stop(); tts?.stop(); tts?.shutdown()
         auth.currentUser?.uid?.let { uid ->
-            db.collection("users").document(uid).collection("devices").document(DeviceInfoHelper.getDeviceId(this))
-                .set(mapOf("online" to false, "screenSharing" to false, "isBeingViewed" to false), SetOptions.merge())
+            val myId = DeviceInfoHelper.getDeviceId(this)
+            db.collection("users").document(uid).collection("devices").document(myId)
+                .set(mapOf("online" to false, "screenSharing" to false, "privacyMode" to false, "isBeingViewed" to false, "activeViewerCount" to 0, "activeViewers" to emptyList<Any>()), SetOptions.merge())
+            db.collection("users").document(uid).collection("sessions").document("and_$myId")
+                .set(mapOf("online" to false), SetOptions.merge())
         }
         scope.cancel(); super.onDestroy()
     }

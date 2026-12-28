@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.6.7 切断ポップアップ＆通知ボタン連動"
+            android:text="LinkerDroid v1.7.0 端末監視・個別制御・招待・ポインター・アプリ連携"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -54,7 +54,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:backgroundTint="#EF4444"
-                android:text="⛔ 切断"
+                android:text="⛔ 全切断"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -116,6 +116,12 @@
                     <org.webrtc.SurfaceViewRenderer android:id="@+id/surfaceViewerCam" android:layout_width="match_parent" android:layout_height="280dp" android:layout_marginTop="8dp" />
                 </LinearLayout>
 
+                <!-- 接続中の視聴者 個別制御カード（接続中のみ表示） -->
+                <LinearLayout android:id="@+id/hostActiveViewersCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginBottom="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp" android:visibility="gone">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="👥 接続中の視聴者（個別操作権＆個別切断）" android:textColor="#F59E0B" android:textSize="14sp" android:textStyle="bold" />
+                    <LinearLayout android:id="@+id/hostActiveViewersContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" />
+                </LinearLayout>
+
                 <!-- ステータス＆常駐・共有カード -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:id="@+id/txtAccount" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="#94A3B8" android:textSize="12sp" />
@@ -136,6 +142,31 @@
                     <Button android:id="@+id/btnStopAlarm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:backgroundTint="#F43F5E" android:text="🔕 アラーム・ライトを停止" android:textColor="#FFFFFF" />
                 </LinearLayout>
 
+                <!-- 端末ニックネーム＆ログイン中端末一覧カード -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🏷️ この端末の表示名 ＆ ログイン中端末一覧" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                        <EditText android:id="@+id/editDeviceNickname" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="表示名（例: メインPixel / サブ機）" android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
+                        <Button android:id="@+id/btnSaveNickname" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:text="保存" android:textColor="#06101F" />
+                    </LinearLayout>
+                    <TextView android:id="@+id/txtLoggedInSessions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="ログイン中端末を読み込み中..." android:textColor="#CBD5E1" android:textSize="12sp" />
+                </LinearLayout>
+
+                <!-- ワンタイム招待リンク（アカウント不要ゲスト視聴） -->
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🎫 ワンタイム招待リンク（ログイン不要で共有）" android:textColor="#A78BFA" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="30分間だけ有効な招待URLを発行します（ネ友への共有に便利）" android:textColor="#94A3B8" android:textSize="11sp" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnCreateInviteViewOnly" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:backgroundTint="#818CF8" android:text="👀 見る専リンク" android:textColor="#06101F" android:textSize="12sp" />
+                        <Button android:id="@+id/btnCreateInviteControl" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="#10B981" android:text="🎮 操作OKリンク" android:textColor="#042014" android:textSize="12sp" />
+                    </LinearLayout>
+                    <TextView android:id="@+id/txtActiveInviteInfo" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="有効な招待リンクはありません" android:textColor="#CBD5E1" android:textSize="12sp" />
+                    <LinearLayout android:id="@+id/inviteActionRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal" android:visibility="gone">
+                        <Button android:id="@+id/btnCopyInviteUrl" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="📋 URLをコピー" android:textSize="12sp" />
+                        <Button android:id="@+id/btnRevokeInvite" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="#F43F5E" android:text="🗑️ 無効化" android:textColor="#FFFFFF" android:textSize="12sp" />
+                    </LinearLayout>
+                </LinearLayout>
+
                 <!-- アクセスパスワード保護カード（全端末共通パス・ON/OFFのみ） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔐 アクセスパスワード保護（全端末共通）" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
@@ -147,14 +178,15 @@
                 <!-- 共有＆通話スイッチ -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🎙️ このスマホ側の共有＆通話スイッチ" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-                    <Switch android:id="@+id/swHostBgm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:checked="true" android:text="🔊 BGM・内部音声を相手へ送る" android:textColor="#E2E8F0" />
+                    <Switch android:id="@+id/swHostPrivacy" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:checked="false" android:text="🙈 プライバシー隠し（共有映像＆BGMを一時黒画面化）" android:textColor="#FBBF24" />
+                    <Switch android:id="@+id/swHostBgm" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="🔊 BGM・内部音声を相手へ送る" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostAllowRemote" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="true" android:text="👆 相手からの遠隔タッチを許可（OFFで見るだけ専用）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostMic" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="🎤 このスマホのマイク（通話）" android:textColor="#E2E8F0" />
                     <Switch android:id="@+id/swHostCam" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:checked="false" android:text="📷 このスマホのカメラを相手に映す" android:textColor="#E2E8F0" />
                     <Button android:id="@+id/btnHostCamFlip" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="🔄 このスマホのカメラ前後切替" android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- アクセス履歴カード（操作される側で確認可能） -->
+                <!-- アクセス履歴カード（消去は管理者のみ） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:gravity="center_vertical" android:orientation="horizontal">
                         <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📜 この端末へのアクセス履歴" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
@@ -179,7 +211,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- タブ2：他端末にアクセス（機種選択→パスワード認証→全機能展開） -->
+            <!-- タブ2：他端末にアクセス -->
             <LinearLayout android:id="@+id/panelControl" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
 
                 <!-- 機種選択ゲートカード -->
@@ -193,8 +225,19 @@
                     </LinearLayout>
                 </LinearLayout>
 
-                <!-- 機種認証・選択後にのみ表示される全機能ワークスペース -->
+                <!-- 認証・選択後にのみ表示される全機能ワークスペース -->
                 <LinearLayout android:id="@+id/controlWorkspace" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:visibility="gone">
+
+                    <!-- 相手の現在表示中アプリ＆ブラウザURLカード -->
+                    <LinearLayout android:id="@+id/cardTargetForeground" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="📱 相手スマホで現在表示中" android:textColor="#10B981" android:textSize="14sp" android:textStyle="bold" />
+                        <TextView android:id="@+id/txtTargetApp" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="アプリ：取得待ち（相手側でユーザー補助ONが必要）" android:textColor="#E2E8F0" android:textSize="13sp" />
+                        <TextView android:id="@+id/txtTargetUrl" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:textColor="#38BDF8" android:textSize="12sp" android:visibility="gone" />
+                        <LinearLayout android:id="@+id/rowTargetUrlActions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal" android:visibility="gone">
+                            <Button android:id="@+id/btnOpenTargetBrowserUrl" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:backgroundTint="#38BDF8" android:text="🌐 このURLをこっちで開く" android:textColor="#06101F" android:textSize="11sp" />
+                            <Button android:id="@+id/btnCopyTargetBrowserUrl" android:layout_width="wrap_content" android:layout_height="38dp" android:text="📋 コピー" android:textSize="11sp" />
+                        </LinearLayout>
+                    </LinearLayout>
 
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                         <TextView android:id="@+id/txtTargetInfo" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="端末情報" android:textColor="#E2E8F0" android:textSize="13sp" />
@@ -206,7 +249,11 @@
 
                         <Button android:id="@+id/btnOpenRemoteScreen" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="8dp" android:backgroundTint="#38BDF8" android:text="🖥️ 画面共有・遠隔操作を開く" android:textColor="#06101F" android:textSize="14sp" android:textStyle="bold" />
                         <Button android:id="@+id/btnOpenLiveCamera" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:backgroundTint="#F59E0B" android:text="📷 リアルタイムカメラ＆シャッター" android:textColor="#1F1202" android:textSize="14sp" android:textStyle="bold" />
-                        <Button android:id="@+id/btnOpenTargetFiles" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="📂 相手スマホのLANファイルを開く" />
+
+                        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
+                            <Button android:id="@+id/btnPickLaunchApp" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="🚀 アプリ遠隔起動" android:textSize="12sp" />
+                            <Button android:id="@+id/btnOpenTargetFiles" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📂 LANファイル" android:textSize="12sp" />
+                        </LinearLayout>
                     </LinearLayout>
 
                     <!-- 相手スマホの許可状況 -->
