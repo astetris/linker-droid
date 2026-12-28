@@ -691,7 +691,8 @@ function renderSessionsLists() {
       el.appendChild(div);
     });
   };
-  renderInto($("gateSessionsList"), adminModeOn);\n  renderInto($("settingsSessionsList"), adminModeOn);
+  renderInto($("gateSessionsList"), adminModeOn);
+  renderInto($("settingsSessionsList"), adminModeOn);
 }
 
 function attemptUnlockDevice(d) {
