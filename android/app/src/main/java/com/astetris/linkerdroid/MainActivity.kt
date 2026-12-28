@@ -2,6 +2,8 @@ package com.astetris.linkerdroid
 
 import android.Manifest
 import android.app.Activity
+import android.app.TimePickerDialog
+import java.util.Calendar
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -81,6 +83,18 @@ class MainActivity : AppCompatActivity() {
         val appVersion: String
     )
 
+    data class InviteRecord(
+        val code: String,
+        val hostDeviceId: String,
+        val hostDeviceName: String,
+        val allowControl: Boolean,
+        val status: String, // "active" | "paused" | "revoked"
+        val timeMode: String,
+        val durationLabel: String,
+        val expiresAtMs: Long,
+        val createdAtMs: Long
+    )
+
     data class LoggedSession(
         val id: String,
         val displayName: String,
@@ -116,8 +130,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var editDeviceNickname: EditText
     private lateinit var txtLoggedInSessions: TextView
     private lateinit var adminSessionsContainer: LinearLayout
-    private lateinit var txtActiveInviteInfo: TextView
-    private lateinit var inviteActionRow: LinearLayout
+    private lateinit var btnInvPermView: Button
+    private lateinit var btnInvPermCtrl: Button
+    private lateinit var btnInvModeDuration: Button
+    private lateinit var btnInvModeUntil: Button
+    private lateinit var btnInvTimePicker: Button
+    private lateinit var txtInviteDeleteLockNote: TextView
+    private lateinit var btnAdminDeleteAllInvites: Button
+    private lateinit var inviteHistoryContainer: LinearLayout
 
     // 管理者モード（インラインUI）
     private lateinit var txtAccessHistoryLockNote: TextView
@@ -168,12 +188,17 @@ class MainActivity : AppCompatActivity() {
     private var selectedTargetIndex = 0
     private var unlockedDeviceId: String? = null
     private var unlockedPassHash: String = ""
-    private var activeInviteCode: String = ""
-    private var activeInviteUrl: String = ""
+    private val inviteList = mutableListOf<InviteRecord>()
+    private var invAllowControl = false
+    private var invTimeMode = "duration" // "duration" | "until"
+    private var invDurHour = 0
+    private var invDurMin = 30
+    private var invUntilHour = Calendar.getInstance().apply { add(Calendar.MINUTE, 30) }.get(Calendar.HOUR_OF_DAY)
+    private var invUntilMin = Calendar.getInstance().apply { add(Calendar.MINUTE, 30) }.get(Calendar.MINUTE)
     private var activeSecureDialogCount = 0
 
     private var currentAdminNotice: String = ""
-    private var currentAdminVer: String = "1.7.1"
+    private var currentAdminVer: String = "1.7.2"
 
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
@@ -251,8 +276,14 @@ class MainActivity : AppCompatActivity() {
         editDeviceNickname = findViewById(R.id.editDeviceNickname)
         txtLoggedInSessions = findViewById(R.id.txtLoggedInSessions)
         adminSessionsContainer = findViewById(R.id.adminSessionsContainer)
-        txtActiveInviteInfo = findViewById(R.id.txtActiveInviteInfo)
-        inviteActionRow = findViewById(R.id.inviteActionRow)
+        btnInvPermView = findViewById(R.id.btnInvPermView)
+        btnInvPermCtrl = findViewById(R.id.btnInvPermCtrl)
+        btnInvModeDuration = findViewById(R.id.btnInvModeDuration)
+        btnInvModeUntil = findViewById(R.id.btnInvModeUntil)
+        btnInvTimePicker = findViewById(R.id.btnInvTimePicker)
+        txtInviteDeleteLockNote = findViewById(R.id.txtInviteDeleteLockNote)
+        btnAdminDeleteAllInvites = findViewById(R.id.btnAdminDeleteAllInvites)
+        inviteHistoryContainer = findViewById(R.id.inviteHistoryContainer)
 
         txtAccessHistoryLockNote = findViewById(R.id.txtAccessHistoryLockNote)
         btnAdminClearMyHistory = findViewById(R.id.btnAdminClearMyHistory)
@@ -321,16 +352,20 @@ class MainActivity : AppCompatActivity() {
             toast("🏷️ 表示名を保存しました (${DeviceInfoHelper.getDeviceNickname(this)})")
         }
 
-        findViewById<Button>(R.id.btnCreateInviteViewOnly).setOnClickListener { createOneTimeInvite(allowControl = false) }
-        findViewById<Button>(R.id.btnCreateInviteControl).setOnClickListener { createOneTimeInvite(allowControl = true) }
-        findViewById<Button>(R.id.btnCopyInviteUrl).setOnClickListener {
-            if (activeInviteUrl.isNotBlank()) {
-                (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .setPrimaryClip(ClipData.newPlainText("LinkerDroidInvite", activeInviteUrl))
-                toast("📋 招待URLをコピーしました！")
-            }
+        btnInvPermView.setOnClickListener { invAllowControl = false; refreshInviteBuilderUi() }
+        btnInvPermCtrl.setOnClickListener { invAllowControl = true; refreshInviteBuilderUi() }
+        btnInvModeDuration.setOnClickListener { invTimeMode = "duration"; refreshInviteBuilderUi() }
+        btnInvModeUntil.setOnClickListener {
+            invTimeMode = "until"
+            val cal = Calendar.getInstance().apply { add(Calendar.MINUTE, 30) }
+            invUntilHour = cal.get(Calendar.HOUR_OF_DAY)
+            invUntilMin = cal.get(Calendar.MINUTE)
+            refreshInviteBuilderUi()
         }
-        findViewById<Button>(R.id.btnRevokeInvite).setOnClickListener { revokeActiveInvite() }
+        btnInvTimePicker.setOnClickListener { openInviteClockPicker() }
+        findViewById<Button>(R.id.btnCreateInvite).setOnClickListener { createOneTimeInvite() }
+        btnAdminDeleteAllInvites.setOnClickListener { deleteAllInvitesAsAdmin() }
+        refreshInviteBuilderUi()
 
         syncAccessPassUi()
         swAccessPassEnabled.setOnCheckedChangeListener { _, checked ->
@@ -597,7 +632,7 @@ class MainActivity : AppCompatActivity() {
             toast("🔒 管理者モードをOFFにしました")
         } else {
             editAdminNotice.setText(currentAdminNotice)
-            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.1" })
+            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.2" })
             toast("🛡️ 管理者モードをONにしました（OFFにするまで継続）")
         }
         applyAdminModeUi()
@@ -614,8 +649,11 @@ class MainActivity : AppCompatActivity() {
         btnToggleAdminMode.text = if (isAdmin) "🔒 管理者モードをOFFにする" else "🛡️ 管理者モードをONにする（パスワード認証）"
         btnToggleAdminMode.setBackgroundColor(Color.parseColor(if (isAdmin) "#E11D48" else "#4C1D95"))
 
+        txtInviteDeleteLockNote.visibility = if (isAdmin) View.GONE else View.VISIBLE
+        btnAdminDeleteAllInvites.visibility = if (isAdmin) View.VISIBLE else View.GONE
         renderLoggedInSessionsUi()
         renderAdminHistoryDevicesUi()
+        renderInviteHistoryUi()
         updateWindowSecurityFlag()
     }
 
@@ -626,7 +664,7 @@ class MainActivity : AppCompatActivity() {
                 val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
                 if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
                 currentAdminNotice = snap.getString("notice") ?: ""
-                currentAdminVer = snap.getString("latestVersion") ?: "1.7.1"
+                currentAdminVer = snap.getString("latestVersion") ?: "1.7.2"
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 showAdminAuthPrompt(expectedHash)
             }
@@ -671,7 +709,7 @@ class MainActivity : AppCompatActivity() {
         val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
         if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
         val noticeVal = editAdminNotice.text.toString().trim()
-        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.1" }
+        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.2" }
         val secMap = mutableMapOf<String, Any>(
             "notice" to noticeVal,
             "latestVersion" to verVal,
@@ -848,57 +886,249 @@ class MainActivity : AppCompatActivity() {
         db.collection("users").document(uid).collection("sessions").document(mySessId).set(map, SetOptions.merge())
     }
 
-    private fun createOneTimeInvite(allowControl: Boolean) {
+    private fun refreshInviteBuilderUi() {
+        val cyan = Color.parseColor("#38BDF8")
+        val green = Color.parseColor("#10B981")
+        val dark = Color.parseColor("#1E293B")
+        val darkText = Color.parseColor("#06101F")
+        val lightText = Color.parseColor("#E2E8F0")
+
+        btnInvPermView.setBackgroundColor(if (!invAllowControl) cyan else dark)
+        btnInvPermView.setTextColor(if (!invAllowControl) darkText else lightText)
+        btnInvPermCtrl.setBackgroundColor(if (invAllowControl) green else dark)
+        btnInvPermCtrl.setTextColor(if (invAllowControl) darkText else lightText)
+
+        btnInvModeDuration.setBackgroundColor(if (invTimeMode == "duration") cyan else dark)
+        btnInvModeDuration.setTextColor(if (invTimeMode == "duration") darkText else lightText)
+        btnInvModeUntil.setBackgroundColor(if (invTimeMode == "until") cyan else dark)
+        btnInvModeUntil.setTextColor(if (invTimeMode == "until") darkText else lightText)
+
+        btnInvTimePicker.text = if (invTimeMode == "duration") {
+            String.format(Locale.JAPAN, "⏱️ %02d時間 %02d分間（タップして時計入力）", invDurHour, invDurMin)
+        } else {
+            String.format(Locale.JAPAN, "🕒 %02d:%02d まで（タップして時計入力）", invUntilHour, invUntilMin)
+        }
+    }
+
+    private fun openInviteClockPicker() {
+        val initH = if (invTimeMode == "duration") invDurHour else invUntilHour
+        val initM = if (invTimeMode == "duration") invDurMin else invUntilMin
+        val dlg = TimePickerDialog(this, { _, h, m ->
+            if (invTimeMode == "duration") {
+                if (h == 0 && m == 0) {
+                    invDurHour = 0; invDurMin = 1
+                    toast("最短1分に設定しました")
+                } else {
+                    invDurHour = h; invDurMin = m
+                }
+            } else {
+                invUntilHour = h; invUntilMin = m
+            }
+            refreshInviteBuilderUi()
+        }, initH, initM, true)
+        dlg.setTitle(if (invTimeMode == "duration") "⏱️ 有効時間（時間：分）を選択" else "🕒 終了時刻を選択")
+        dlg.show()
+    }
+
+    private fun createOneTimeInvite() {
         val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
         if (!LinkerService.isRunning) startLinkerService()
+
+        val nowMs = System.currentTimeMillis()
+        val expiresAtMs: Long
+        val durationLabel: String
+        if (invTimeMode == "duration") {
+            val totalMin = (invDurHour * 60 + invDurMin).coerceAtLeast(1)
+            expiresAtMs = nowMs + totalMin * 60_000L
+            durationLabel = if (invDurHour > 0) "${invDurHour}時間${invDurMin}分間" else "${invDurMin}分間"
+        } else {
+            val cal = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, invUntilHour)
+                set(Calendar.MINUTE, invUntilMin)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                if (timeInMillis <= nowMs) add(Calendar.DAY_OF_MONTH, 1)
+            }
+            expiresAtMs = cal.timeInMillis
+            val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
+            durationLabel = "${fmt.format(Date(expiresAtMs))}まで"
+        }
+
         val chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
         val code = (1..8).map { chars.random() }.joinToString("")
-        val expiresAtMs = System.currentTimeMillis() + 30 * 60 * 1000L
         val myId = DeviceInfoHelper.getDeviceId(this)
         val myName = DeviceInfoHelper.getDeviceNickname(this)
+        val inviteUrl = "${WEB_BASE_URL}?invite=$code"
 
         db.collection("invites").document(code).set(
             mapOf(
                 "hostUid" to uid,
                 "hostDeviceId" to myId,
                 "hostDeviceName" to myName,
-                "allowControl" to allowControl,
+                "allowControl" to invAllowControl,
+                "status" to "active",
                 "active" to true,
+                "timeMode" to invTimeMode,
+                "durationLabel" to durationLabel,
                 "expiresAtMs" to expiresAtMs,
+                "createdAtMs" to nowMs,
                 "createdAt" to FieldValue.serverTimestamp()
             )
         ).addOnSuccessListener {
-            activeInviteCode = code
-            activeInviteUrl = "${WEB_BASE_URL}?invite=$code"
             (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                .setPrimaryClip(ClipData.newPlainText("LinkerDroidInvite", activeInviteUrl))
-            updateInviteUi(code, allowControl, expiresAtMs)
-            toast("🎫 招待URLを発行＆コピーしました！（30分有効）")
+                .setPrimaryClip(ClipData.newPlainText("LinkerDroidInvite", inviteUrl))
+            toast("🎫 招待URLを発行＆コピーしました！（$durationLabel）")
         }.addOnFailureListener { e ->
             toast("招待発行失敗（Firestoreルール確認）: ${e.message}")
         }
     }
 
-    private fun revokeActiveInvite() {
-        val code = activeInviteCode
-        if (code.isBlank()) return
-        db.collection("invites").document(code).set(mapOf("active" to false), SetOptions.merge())
+    private fun updateInviteStatus(code: String, newStatus: String) {
+        val isActive = (newStatus == "active")
+        db.collection("invites").document(code)
+            .set(mapOf("status" to newStatus, "active" to isActive, "updatedAt" to FieldValue.serverTimestamp()), SetOptions.merge())
             .addOnSuccessListener {
-                activeInviteCode = ""; activeInviteUrl = ""
-                txtActiveInviteInfo.text = "有効な招待リンクはありません"
-                inviteActionRow.visibility = View.GONE
-                toast("🗑️ 招待リンクを無効化しました")
+                if (!isActive) {
+                    WebRtcScreenHost.kickGuestsByInvite(
+                        code,
+                        if (newStatus == "paused") "招待リンクが一時無効にされました" else "招待リンクが無効化されました"
+                    )
+                }
+                val msg = when (newStatus) {
+                    "paused" -> "⏸ 一時無効にしました（接続中ゲスト切断）"
+                    "active" -> "▶ 招待リンクを再開しました"
+                    else -> "⛔ 完全無効にしました（接続中ゲスト切断）"
+                }
+                toast(msg)
             }
+            .addOnFailureListener { e -> toast("変更失敗: ${e.message}") }
     }
 
-    private fun updateInviteUi(code: String, allowControl: Boolean, expiresAtMs: Long) {
-        activeInviteCode = code
-        activeInviteUrl = "${WEB_BASE_URL}?invite=$code"
-        val fmt = SimpleDateFormat("HH:mm", Locale.JAPAN)
-        val expStr = fmt.format(Date(expiresAtMs))
-        val mode = if (allowControl) "🎮 操作OK" else "👀 見る専"
-        txtActiveInviteInfo.text = "🎫 招待コード: $code ($mode / ${expStr}まで有効)\n$activeInviteUrl"
-        inviteActionRow.visibility = View.VISIBLE
+    private fun deleteInviteAsAdmin(inv: InviteRecord) {
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("削除は管理者モードON時のみ可能です")
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ 招待リンクを削除（強制無効化）")
+            .setMessage("招待コード ${inv.code} を履歴から削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。")
+            .setPositiveButton("削除する") { _, _ ->
+                WebRtcScreenHost.kickGuestsByInvite(inv.code, "管理者により招待リンクが削除されました")
+                db.collection("invites").document(inv.code).delete()
+                    .addOnSuccessListener { toast("🗑️ ${inv.code} を削除・強制無効化しました") }
+                    .addOnFailureListener { e -> toast("削除失敗: ${e.message}") }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun deleteAllInvitesAsAdmin() {
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("削除は管理者モードON時のみ可能です")
+        if (inviteList.isEmpty()) return toast("削除する招待履歴がありません")
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ 招待履歴を一括削除（全強制無効化）")
+            .setMessage("発行済みの招待リンク（${inviteList.size}件）をすべて削除し、全リンクを強制無効化しますか？")
+            .setPositiveButton("一括削除") { _, _ ->
+                inviteList.toList().forEach { inv ->
+                    WebRtcScreenHost.kickGuestsByInvite(inv.code, "管理者により招待リンクが一括削除されました")
+                    db.collection("invites").document(inv.code).delete()
+                }
+                toast("🗑️ 招待履歴を一括削除・強制無効化しました")
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun renderInviteHistoryUi() {
+        inviteHistoryContainer.removeAllViews()
+        if (inviteList.isEmpty()) {
+            inviteHistoryContainer.addView(TextView(this).apply {
+                text = "発行済みの招待リンクはまだありません"
+                setTextColor(Color.parseColor("#94A3B8"))
+                textSize = 12f
+            })
+            return
+        }
+        val isAdmin = AccessSecurityManager.isAdminModeEnabled(this)
+        val now = System.currentTimeMillis()
+        val fmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
+
+        inviteList.forEach { inv ->
+            val expired = inv.expiresAtMs in 1..now
+            val statusBadge = when {
+                inv.status == "revoked" -> "⛔ 無効"
+                expired -> "⌛ 期限切れ"
+                inv.status == "paused" -> "⏸ 一時無効"
+                else -> "🟢 有効"
+            }
+            val permBadge = if (inv.allowControl) "🎮操作OK" else "👀見る専"
+            val expStr = if (inv.expiresAtMs > 0L) fmt.format(Date(inv.expiresAtMs)) else "--"
+
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(Color.parseColor("#1A2540"))
+                setPadding(20, 14, 20, 14)
+                val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+                lp.setMargins(0, 0, 0, 12)
+                layoutParams = lp
+            }
+            box.addView(TextView(this).apply {
+                text = "$statusBadge ｜ ${inv.code} ($permBadge)"
+                setTextColor(Color.parseColor(if (inv.status == "active" && !expired) "#10B981" else if (inv.status == "paused" && !expired) "#F59E0B" else "#94A3B8"))
+                textSize = 12f
+            })
+            box.addView(TextView(this).apply {
+                text = "期限: $expStr (${inv.durationLabel.ifBlank { "設定済" }}) ｜ 対象: ${inv.hostDeviceName}"
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 11f
+            })
+
+            val btnRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                setPadding(0, 8, 0, 0)
+            }
+            if (!expired && inv.status == "active") {
+                btnRow.addView(Button(this).apply {
+                    text = "📋コピー"
+                    textSize = 10f
+                    setOnClickListener {
+                        val url = "${WEB_BASE_URL}?invite=${inv.code}"
+                        (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                            .setPrimaryClip(ClipData.newPlainText("LinkerDroidInvite", url))
+                        toast("📋 URLをコピーしました")
+                    }
+                })
+                btnRow.addView(Button(this).apply {
+                    text = "⏸一時無効"
+                    textSize = 10f
+                    setOnClickListener { updateInviteStatus(inv.code, "paused") }
+                })
+                btnRow.addView(Button(this).apply {
+                    text = "⛔無効"
+                    textSize = 10f
+                    setOnClickListener { updateInviteStatus(inv.code, "revoked") }
+                })
+            } else if (!expired && inv.status == "paused") {
+                btnRow.addView(Button(this).apply {
+                    text = "▶再開"
+                    textSize = 10f
+                    setOnClickListener { updateInviteStatus(inv.code, "active") }
+                })
+                btnRow.addView(Button(this).apply {
+                    text = "⛔完全無効"
+                    textSize = 10f
+                    setOnClickListener { updateInviteStatus(inv.code, "revoked") }
+                })
+            }
+            if (isAdmin) {
+                btnRow.addView(Button(this).apply {
+                    text = "🗑️削除"
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#E11D48"))
+                    setOnClickListener { deleteInviteAsAdmin(inv) }
+                })
+            }
+            if (btnRow.childCount > 0) box.addView(btnRow)
+            inviteHistoryContainer.addView(box)
+        }
     }
 
     private fun syncActiveViewersUi() {
@@ -1172,7 +1402,7 @@ class MainActivity : AppCompatActivity() {
                     activeViewerCount = (d.getLong("activeViewerCount") ?: 0L).toInt(),
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.7.1"
+                    appVersion = d.getString("appVersion") ?: "1.7.2"
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -1231,19 +1461,24 @@ class MainActivity : AppCompatActivity() {
 
         myInviteListener = db.collection("invites").whereEqualTo("hostUid", uid)
             .addSnapshotListener { snaps, _ ->
-                val now = System.currentTimeMillis()
-                val valid = snaps?.documents?.firstOrNull { d ->
-                    d.getBoolean("active") == true &&
-                        d.getString("hostDeviceId") == myId &&
-                        ((d.getLong("expiresAtMs") ?: 0L) > now)
-                }
-                if (valid != null) {
-                    updateInviteUi(valid.id, valid.getBoolean("allowControl") == true, valid.getLong("expiresAtMs") ?: now)
-                } else {
-                    activeInviteCode = ""; activeInviteUrl = ""
-                    txtActiveInviteInfo.text = "有効な招待リンクはありません"
-                    inviteActionRow.visibility = View.GONE
-                }
+                val items = snaps?.documents?.map { d ->
+                    val status = d.getString("status") ?: if (d.getBoolean("active") == true) "active" else "revoked"
+                    val createdTs = (d.get("createdAt") as? Timestamp)?.toDate()?.time ?: (d.getLong("createdAtMs") ?: 0L)
+                    InviteRecord(
+                        code = d.id,
+                        hostDeviceId = d.getString("hostDeviceId") ?: "",
+                        hostDeviceName = d.getString("hostDeviceName") ?: "Android",
+                        allowControl = d.getBoolean("allowControl") == true,
+                        status = status,
+                        timeMode = d.getString("timeMode") ?: "duration",
+                        durationLabel = d.getString("durationLabel") ?: "",
+                        expiresAtMs = d.getLong("expiresAtMs") ?: 0L,
+                        createdAtMs = createdTs
+                    )
+                }?.sortedByDescending { it.createdAtMs } ?: emptyList()
+                inviteList.clear()
+                inviteList.addAll(items)
+                renderInviteHistoryUi()
             }
 
         securityListener = db.collection("users").document(uid).collection("settings").document("security")
@@ -1251,7 +1486,7 @@ class MainActivity : AppCompatActivity() {
                 val h = snap?.getString("accessPassHash") ?: ""
                 val ah = snap?.getString("adminPassHash") ?: ""
                 currentAdminNotice = snap?.getString("notice") ?: ""
-                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.1"
+                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.2"
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
                 AccessSecurityManager.updateSharedAdminPassHash(this, ah)
@@ -1385,7 +1620,7 @@ class MainActivity : AppCompatActivity() {
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.1" } catch (_: Exception) { "1.7.1" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.2" } catch (_: Exception) { "1.7.2" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

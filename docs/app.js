@@ -5,7 +5,7 @@ import {
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
 import {
   getFirestore, collection, doc, setDoc, addDoc, deleteDoc, getDocs, getDoc,
-  onSnapshot, query, orderBy, limit, serverTimestamp
+  onSnapshot, query, where, orderBy, limit, serverTimestamp
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 const firebaseConfig = {
@@ -36,10 +36,10 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("caches" in window) {
-  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.1") caches.delete(k); })).catch(() => {});
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.2") caches.delete(k); })).catch(() => {});
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.7.1").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.7.2").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
 }
 
 let toastTimer;
@@ -132,11 +132,11 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.7.1";
+let sharedLatestVersion = "1.7.2";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
-let activeIssuedInviteCode = "";
+let myInvites = [];
 
 let unsubs = [];
 let deviceUnsubs = [];
@@ -145,7 +145,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.7.1", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.7.2", adminPassHash: "" };
 let adminModeOn = (localStorage.getItem("ld_admin_mode_on") === "1");
 let volLockUntil = 0;
 
@@ -288,8 +288,14 @@ async function initGuestInviteMode(code) {
       return;
     }
     inviteData = snap.data();
+    const invStatus = inviteData.status || (inviteData.active ? "active" : "revoked");
     const expired = inviteData.expiresAtMs && Date.now() > inviteData.expiresAtMs;
-    if (!inviteData.active || expired) {
+    if (invStatus === "paused" && !expired) {
+      $("guestInviteSubtitle").textContent = "⏸ この招待リンクは現在「一時無効」です（ホスト側で再開されると視聴できます）";
+      $("guestConnectBtn").disabled = true;
+      return;
+    }
+    if (invStatus !== "active" || expired) {
       $("guestInviteSubtitle").textContent = "⛔ この招待リンクは期限切れまたは無効化されています";
       $("guestConnectBtn").disabled = true;
       return;
@@ -386,6 +392,24 @@ async function initGuestInviteMode(code) {
       payload: { sessionId: guestSessionId, viewerName: gName, wantBgm: guestBgmOn },
       status: "pending", createdAt: serverTimestamp()
     });
+
+    guestUnsubs.push(onSnapshot(doc(db, "invites", code), (invSnap) => {
+      if (!invSnap.exists()) {
+        showToast("⛔ 招待リンクが削除・無効化されました");
+        $("guestInviteSubtitle").textContent = "⛔ 招待リンクが削除・無効化されました";
+        stopGuest(false);
+        return;
+      }
+      const idata = invSnap.data();
+      const st = idata.status || (idata.active ? "active" : "revoked");
+      const exp = idata.expiresAtMs && Date.now() > idata.expiresAtMs;
+      if (st !== "active" || exp) {
+        const msg = st === "paused" ? "⏸ 招待リンクが一時無効にされました" : exp ? "⌛ 招待リンクの有効期限が切れました" : "⛔ 招待リンクが無効化されました";
+        showToast(msg);
+        $("guestInviteSubtitle").textContent = msg;
+        stopGuest(false);
+      }
+    }));
 
     let applied = false;
     guestUnsubs.push(onSnapshot(sRef, async (snap) => {
@@ -603,7 +627,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.1"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.2"}`;
   }
 }
 
@@ -713,48 +737,149 @@ function openDeviceWorkspace(d, passHash) {
   renderDashboard();
 }
 
-// ===== 招待リンク発行（Webから選択中スマホの招待リンクを生成） =====
-async function issueWebInvite(allowControl) {
+// ===== ワンタイム招待リンク（時計入力・権限選択・一時無効/再開/無効・履歴＆管理者削除） =====
+function formatUntilDefaultTime() {
+  const dt = new Date(Date.now() + 30 * 60 * 1000);
+  return `${String(dt.getHours()).padStart(2, "0")}:${String(dt.getMinutes()).padStart(2, "0")}`;
+}
+$("webInvTimeModeSelect").onchange = () => {
+  const mode = $("webInvTimeModeSelect").value;
+  if (mode === "until") {
+    $("webInvTimeLabel").textContent = "🕒 終了時刻 (HH:MM):";
+    $("webInvTimeInput").value = formatUntilDefaultTime();
+  } else {
+    $("webInvTimeLabel").textContent = "⏱️ 有効時間 (HH:MM):";
+    $("webInvTimeInput").value = "00:30";
+  }
+};
+
+$("webInviteIssueBtn").onclick = async () => {
   const d = getActiveDevice();
   if (!currentUser || !d) return showToast("端末を選択してください");
+
+  const allowControl = ($("webInvPermSelect").value === "control");
+  const timeMode = $("webInvTimeModeSelect").value;
+  const rawTime = ($("webInvTimeInput").value || "00:30").split(":");
+  const hh = Number(rawTime[0] || 0);
+  const mm = Number(rawTime[1] || 0);
+
+  const nowMs = Date.now();
+  let expiresAtMs = nowMs + 30 * 60 * 1000;
+  let durationLabel = "30分間";
+
+  if (timeMode === "duration") {
+    const totalMin = Math.max(1, hh * 60 + mm);
+    expiresAtMs = nowMs + totalMin * 60 * 1000;
+    durationLabel = hh > 0 ? `${hh}時間${mm}分間` : `${totalMin}分間`;
+  } else {
+    const dt = new Date();
+    dt.setHours(hh, mm, 0, 0);
+    if (dt.getTime() <= nowMs) dt.setDate(dt.getDate() + 1);
+    expiresAtMs = dt.getTime();
+    durationLabel = `${dt.toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" })}まで`;
+  }
+
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   let code = "";
   for (let i = 0; i < 8; i++) code += chars[Math.floor(Math.random() * chars.length)];
-  const expiresAtMs = Date.now() + 30 * 60 * 1000;
   try {
     await setDoc(doc(db, "invites", code), {
       hostUid: currentUser.uid,
       hostDeviceId: d.id,
       hostDeviceName: d.name || d.model || "Android",
-      allowControl: !!allowControl,
+      allowControl,
+      status: "active",
       active: true,
+      timeMode,
+      durationLabel,
       expiresAtMs,
+      createdAtMs: nowMs,
       createdAt: serverTimestamp()
     });
-    activeIssuedInviteCode = code;
     const url = `${location.origin}${location.pathname}?invite=${code}`;
-    $("webInviteUrlText").textContent = `${allowControl ? "🎮 操作OK" : "👀 見る専"} (30分有効): ${url}`;
-    $("webInviteResult").classList.remove("hidden");
     navigator.clipboard?.writeText(url).catch(() => {});
-    showToast("🎫 招待リンクを発行＆コピーしました！");
+    showToast(`🎫 招待リンクを発行＆コピーしました！（${durationLabel}）`);
   } catch (e) {
-    showToast("招待発行失敗: " + e.message);
+    showToast("招待発行失敗（Firestoreルール確認）: " + e.message);
   }
+};
+
+async function setInviteStatusWeb(code, newStatus) {
+  const isActive = (newStatus === "active");
+  try {
+    await setDoc(doc(db, "invites", code), { status: newStatus, active: isActive, updatedAt: serverTimestamp() }, { merge: true });
+    showToast(newStatus === "paused" ? "⏸ 一時無効にしました（接続中ゲスト切断）" : newStatus === "active" ? "▶ 招待リンクを再開しました" : "⛔ 完全無効にしました（接続中ゲスト切断）");
+  } catch (e) { showToast("変更失敗: " + e.message); }
 }
-$("webInviteViewBtn").onclick = () => issueWebInvite(false);
-$("webInviteCtrlBtn").onclick = () => issueWebInvite(true);
-$("webInviteCopyBtn").onclick = () => {
-  if (!activeIssuedInviteCode) return;
-  const url = `${location.origin}${location.pathname}?invite=${activeIssuedInviteCode}`;
-  navigator.clipboard?.writeText(url).then(() => showToast("📋 コピーしました"));
+
+async function deleteInviteAdminWeb(code) {
+  if (!adminModeOn || !currentUser) return showToast("削除は管理者モードON時のみ可能です");
+  if (!confirm(`招待コード ${code} を削除しますか？\n削除するとリンクは強制無効化され、接続中のゲストも即切断されます。`)) return;
+  try {
+    await deleteDoc(doc(db, "invites", code));
+    showToast(`🗑️ ${code} を削除・強制無効化しました`);
+  } catch (e) { showToast("削除失敗: " + e.message); }
+}
+
+$("webInvClearAllAdminBtn").onclick = async () => {
+  if (!adminModeOn || !currentUser || !myInvites.length) return;
+  if (!confirm(`発行済み招待リンク (${myInvites.length}件) を一括削除し、すべて強制無効化しますか？`)) return;
+  for (const inv of myInvites) {
+    await deleteDoc(doc(db, "invites", inv.code)).catch(() => {});
+  }
+  showToast("🗑️ 招待履歴を一括削除・強制無効化しました");
 };
-$("webInviteRevokeBtn").onclick = async () => {
-  if (!activeIssuedInviteCode) return;
-  await setDoc(doc(db, "invites", activeIssuedInviteCode), { active: false }, { merge: true });
-  activeIssuedInviteCode = "";
-  $("webInviteResult").classList.add("hidden");
-  showToast("🗑️ 招待リンクを無効化しました");
-};
+
+function renderWebInviteHistory() {
+  const list = $("webInviteHistoryList");
+  if (!list) return;
+  list.innerHTML = "";
+  if (!myInvites.length) {
+    list.innerHTML = `<div class="muted">発行済みの招待リンクはまだありません</div>`;
+    return;
+  }
+  const now = Date.now();
+  myInvites.forEach((inv) => {
+    const expired = inv.expiresAtMs && inv.expiresAtMs <= now;
+    const status = inv.status || (inv.active ? "active" : "revoked");
+    const statusLabel = status === "revoked" ? "⛔ 無効" : expired ? "⌛ 期限切れ" : status === "paused" ? "⏸ 一時無効" : "🟢 有効";
+    const statusColor = (status === "active" && !expired) ? "var(--success)" : (status === "paused" && !expired) ? "var(--warn)" : "var(--muted)";
+    const expStr = inv.expiresAtMs ? new Date(inv.expiresAtMs).toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "--";
+    const url = `${location.origin}${location.pathname}?invite=${inv.code}`;
+
+    const div = document.createElement("div");
+    div.className = "item";
+    div.style.padding = "9px 11px";
+    div.innerHTML = `
+      <div class="item-meta"><strong style="color:${statusColor}">${statusLabel} ｜ ${escapeHtml(inv.code)} (${inv.allowControl ? "🎮操作OK" : "👀見る専"})</strong><span>期限: ${expStr}</span></div>
+      <div class="muted" style="font-size:0.75rem">${escapeHtml(inv.hostDeviceName || "")} ・ ${escapeHtml(inv.durationLabel || "")}</div>
+      <div class="row mt inv-btn-row"></div>
+    `;
+    const row = div.querySelector(".inv-btn-row");
+    if (!expired && status === "active") {
+      const bCopy = document.createElement("button"); bCopy.className = "sm primary"; bCopy.textContent = "📋 コピー";
+      bCopy.onclick = () => { navigator.clipboard?.writeText(url); showToast("📋 コピーしました"); };
+      const bPause = document.createElement("button"); bPause.className = "sm warn"; bPause.textContent = "⏸ 一時無効";
+      bPause.onclick = () => setInviteStatusWeb(inv.code, "paused");
+      const bRev = document.createElement("button"); bRev.className = "sm"; bRev.textContent = "⛔ 無効";
+      bRev.onclick = () => setInviteStatusWeb(inv.code, "revoked");
+      row.append(bCopy, bPause, bRev);
+    } else if (!expired && status === "paused") {
+      const bRes = document.createElement("button"); bRes.className = "sm success"; bRes.textContent = "▶ 再開";
+      bRes.onclick = () => setInviteStatusWeb(inv.code, "active");
+      const bRev = document.createElement("button"); bRev.className = "sm"; bRev.textContent = "⛔ 完全無効";
+      bRev.onclick = () => setInviteStatusWeb(inv.code, "revoked");
+      row.append(bRes, bRev);
+    }
+    if (adminModeOn) {
+      const bDel = document.createElement("button"); bDel.className = "sm danger"; bDel.textContent = "🗑️ 削除";
+      bDel.onclick = () => deleteInviteAdminWeb(inv.code);
+      row.append(bDel);
+    }
+    if (!row.childElementCount) row.remove();
+    list.appendChild(div);
+  });
+}
 
 // ===== 継続式 管理者モード =====
 function setAdminMode(enabled, silent = false) {
@@ -778,6 +903,9 @@ function applyAdminModeUi() {
   $("openAdminBtn").style.background = on ? "#e11d48" : "#4c1d95";
   $("historyAdminLockBadge").classList.toggle("hidden", on);
   $("historyAdminActions").classList.toggle("hidden", !on);
+  $("webInvDelLockBadge").classList.toggle("hidden", on);
+  $("webInvClearAllAdminBtn").classList.toggle("hidden", !on);
+  renderWebInviteHistory();
   if (on) fillAdminFields();
   renderSessionsLists();
 }
@@ -823,7 +951,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   if (document.activeElement !== $("adminNoticeInput")) $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.1";
+  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.2";
   renderAdminDevices();
 }
 
@@ -869,7 +997,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser || !adminModeOn) return showToast("管理者モードをONにしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.7.1";
+    const verVal = $("adminVersionInput").value.trim() || "1.7.2";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) { secPayload.adminPassHash = await hashAdminPass(np); sharedAdminPassHash = secPayload.adminPassHash; }
@@ -938,6 +1066,13 @@ function subscribeBase(uid) {
     if (getActiveDevice()) renderDashboard();
   }, (err) => showWebError("端末一覧の読み込み失敗: " + err.message)));
 
+  // 発行済みワンタイム招待リンク履歴をリアルタイム購読
+  unsubs.push(onSnapshot(query(collection(db, "invites"), where("hostUid", "==", uid)), (snap) => {
+    myInvites = snap.docs.map((d) => ({ code: d.id, ...d.data() }))
+      .sort((a, b) => ((b.createdAt?.toMillis?.() || b.createdAtMs || 0) - (a.createdAt?.toMillis?.() || a.createdAtMs || 0)));
+    renderWebInviteHistory();
+  }, () => {}));
+
   // ログイン中端末一覧＋自分の強制ログアウト監視
   unsubs.push(onSnapshot(collection(db, "users", uid, "sessions"), (snap) => {
     allSessions = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
@@ -970,7 +1105,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.7.1";
+      sharedLatestVersion = s.latestVersion || "1.7.2";
     } else { sharedAccessPassHash = ""; sharedAdminPassHash = ""; }
     const bannerTxt = sharedNotice || systemConfigCache.notice || "";
     $("announceBanner").classList.toggle("hidden", !bannerTxt);

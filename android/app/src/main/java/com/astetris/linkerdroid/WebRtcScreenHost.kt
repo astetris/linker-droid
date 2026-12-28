@@ -95,6 +95,7 @@ object WebRtcScreenHost {
         val sessionMode: String,
         val viewOnly: Boolean,
         val isGuest: Boolean,
+        val inviteCode: String = "",
         val sessionRef: DocumentReference,
         var pc: PeerConnection? = null,
         var screenSender: RtpSender? = null,
@@ -396,6 +397,14 @@ object WebRtcScreenHost {
         rtcExecutor.execute { kickPeerInternal(sessionId, reason) }
     }
 
+    fun kickGuestsByInvite(inviteCode: String, reason: String = "招待リンクが無効化されました") {
+        if (inviteCode.isBlank()) return
+        rtcExecutor.execute {
+            val targets = peers.values.filter { it.inviteCode == inviteCode }.map { it.sessionId }
+            targets.forEach { sid -> kickPeerInternal(sid, reason) }
+        }
+    }
+
     fun setHostMic(context: Context, enabled: Boolean): Boolean {
         loadPrefs(context)
         if (enabled && enforceExternalCallGuard(context)) return false
@@ -627,7 +636,8 @@ object WebRtcScreenHost {
                     viewerName = "🎫 $viewerName",
                     viewOnly = !allowControl,
                     camFacing = "back",
-                    isGuest = true
+                    isGuest = true,
+                    inviteCode = inviteCode
                 )
             } catch (t: Throwable) {
                 sessionRef.set(mapOf("status" to "error", "error" to (t.message ?: t.javaClass.simpleName)), SetOptions.merge())
@@ -689,7 +699,8 @@ object WebRtcScreenHost {
         viewerName: String,
         viewOnly: Boolean,
         camFacing: String,
-        isGuest: Boolean
+        isGuest: Boolean,
+        inviteCode: String = ""
     ) {
         val isCallOnly = (sessionMode == "voice_call" || sessionMode == "video_call")
         val isCameraLive = (sessionMode == "camera_live")
@@ -759,6 +770,7 @@ object WebRtcScreenHost {
             sessionMode = sessionMode,
             viewOnly = viewOnly,
             isGuest = isGuest,
+            inviteCode = inviteCode,
             sessionRef = sessionRef,
             wantsBgm = wantBgm,
             canControl = !viewOnly

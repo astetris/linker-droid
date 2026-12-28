@@ -89,6 +89,7 @@ class LinkerService : Service() {
     private var sessionsListener: ListenerRegistration? = null
     private var invitesListener: ListenerRegistration? = null
     private val inviteCmdListeners = mutableMapOf<String, ListenerRegistration>()
+    private val inviteExpiryMap = mutableMapOf<String, Long>()
     private val knownOnlineSessions = mutableSetOf<String>()
     private var sessionsInitialized = false
 
@@ -461,22 +462,27 @@ class LinkerService : Service() {
             }
     }
 
-    // ワンタイム招待リンク（ゲスト視聴）の接続要求を監視
+    // ワンタイム招待リンク（ゲスト視聴）の状態監視＆無効化・一時無効・削除時の即時切断
     private fun startInviteListener(uid: String) {
         invitesListener?.remove()
         val myId = DeviceInfoHelper.getDeviceId(this)
         invitesListener = db.collection("invites").whereEqualTo("hostUid", uid)
             .addSnapshotListener { snaps, _ ->
                 val activeCodes = mutableSetOf<String>()
+                val reasonMap = mutableMapOf<String, String>()
                 val now = System.currentTimeMillis()
                 snaps?.documents?.forEach { doc ->
-                    val active = doc.getBoolean("active") == true
+                    val code = doc.id
                     val devId = doc.getString("hostDeviceId") ?: ""
+                    if (devId != myId) return@forEach
+                    val status = doc.getString("status") ?: if (doc.getBoolean("active") == true) "active" else "revoked"
                     val exp = doc.getLong("expiresAtMs") ?: 0L
                     val allowCtl = doc.getBoolean("allowControl") == true
-                    if (active && devId == myId && (exp == 0L || exp > now)) {
-                        val code = doc.id
+                    val isValid = (status == "active") && (exp == 0L || exp > now)
+
+                    if (isValid) {
                         activeCodes.add(code)
+                        inviteExpiryMap[code] = exp
                         if (!inviteCmdListeners.containsKey(code)) {
                             inviteCmdListeners[code] = doc.reference.collection("commands")
                                 .whereEqualTo("status", "pending")
@@ -491,7 +497,13 @@ class LinkerService : Service() {
                                                 val sid = pl["sessionId"] as? String ?: return@forEach
                                                 val vname = pl["viewerName"] as? String ?: "ゲスト"
                                                 val bgm = (pl["wantBgm"] as? Boolean) ?: true
-                                                WebRtcScreenHost.handleGuestJoin(this, uid, code, sid, vname, allowCtl, bgm)
+                                                val curExp = inviteExpiryMap[code] ?: 0L
+                                                if (curExp > 0L && System.currentTimeMillis() > curExp) {
+                                                    doc.reference.collection("sessions").document(sid)
+                                                        .set(mapOf("status" to "ended_by_host", "error" to "招待リンクの有効期限が切れました"), SetOptions.merge())
+                                                } else {
+                                                    WebRtcScreenHost.handleGuestJoin(this, uid, code, sid, vname, allowCtl, bgm)
+                                                }
                                             }
                                             "guest_leave" -> {
                                                 WebRtcScreenHost.handleViewerLeave(pl["sessionId"] as? String ?: "")
@@ -500,11 +512,19 @@ class LinkerService : Service() {
                                     }
                                 }
                         }
+                    } else {
+                        reasonMap[code] = when {
+                            status == "paused" -> "招待リンクが一時無効にされました"
+                            exp in 1..now -> "招待リンクの有効期限が切れました"
+                            else -> "招待リンクが無効化されました"
+                        }
                     }
                 }
                 val toRemove = inviteCmdListeners.keys - activeCodes
                 toRemove.forEach { code ->
                     inviteCmdListeners.remove(code)?.remove()
+                    inviteExpiryMap.remove(code)
+                    WebRtcScreenHost.kickGuestsByInvite(code, reasonMap[code] ?: "招待リンクが削除または無効化されました")
                 }
             }
     }
@@ -553,6 +573,12 @@ class LinkerService : Service() {
                         SetOptions.merge()
                     )
 
+                    val nowMs = System.currentTimeMillis()
+                    inviteExpiryMap.entries.filter { it.value in 1..nowMs }.map { it.key }.forEach { expCode ->
+                        inviteCmdListeners.remove(expCode)?.remove()
+                        inviteExpiryMap.remove(expCode)
+                        WebRtcScreenHost.kickGuestsByInvite(expCode, "招待リンクの有効期限が切れました")
+                    }
                     checkBatteryAlerts(uid, (data["battery"] as? Int) ?: 50, (data["isCharging"] as? Boolean) ?: false)
                     updateSingleNotification(alertMode = false)
                 } catch (_: Exception) {}

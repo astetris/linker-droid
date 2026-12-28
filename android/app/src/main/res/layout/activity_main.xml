@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.1 管理者モード継続＆パスワード画面共有ブロック"
+            android:text="LinkerDroid v1.7.2 招待時計入力・一時無効・履歴管理"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -184,19 +184,32 @@
                     <LinearLayout android:id="@+id/adminSessionsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" android:visibility="gone" />
                 </LinearLayout>
 
-                <!-- ワンタイム招待リンク -->
+                <!-- ワンタイム招待リンク（時計入力・権限選択・一時無効/無効・履歴＆管理者削除） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🎫 ワンタイム招待リンク（ログイン不要で共有）" android:textColor="#A78BFA" android:textSize="14sp" android:textStyle="bold" />
-                    <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="30分間だけ有効な招待URLを発行します（ネ友への共有に便利）" android:textColor="#94A3B8" android:textSize="11sp" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
-                        <Button android:id="@+id/btnCreateInviteViewOnly" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:backgroundTint="#818CF8" android:text="👀 見る専リンク" android:textColor="#06101F" android:textSize="12sp" />
-                        <Button android:id="@+id/btnCreateInviteControl" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="#10B981" android:text="🎮 操作OKリンク" android:textColor="#042014" android:textSize="12sp" />
+
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="① 権限を選択" android:textColor="#94A3B8" android:textSize="11sp" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnInvPermView" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="👀 見る専" android:textSize="12sp" />
+                        <Button android:id="@+id/btnInvPermCtrl" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:text="🎮 操作可能" android:textSize="12sp" />
                     </LinearLayout>
-                    <TextView android:id="@+id/txtActiveInviteInfo" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="有効な招待リンクはありません" android:textColor="#CBD5E1" android:textSize="12sp" />
-                    <LinearLayout android:id="@+id/inviteActionRow" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal" android:visibility="gone">
-                        <Button android:id="@+id/btnCopyInviteUrl" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="📋 URLをコピー" android:textSize="12sp" />
-                        <Button android:id="@+id/btnRevokeInvite" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:backgroundTint="#F43F5E" android:text="🗑️ 無効化" android:textColor="#FFFFFF" android:textSize="12sp" />
+
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:text="② アクセス可能時間の指定方法" android:textColor="#94A3B8" android:textSize="11sp" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:orientation="horizontal">
+                        <Button android:id="@+id/btnInvModeDuration" android:layout_width="0dp" android:layout_height="38dp" android:layout_marginEnd="6dp" android:layout_weight="1" android:text="⏱️ どのくらい" android:textSize="12sp" />
+                        <Button android:id="@+id/btnInvModeUntil" android:layout_width="0dp" android:layout_height="38dp" android:layout_weight="1" android:text="🕒 いつまで" android:textSize="12sp" />
                     </LinearLayout>
+
+                    <Button android:id="@+id/btnInvTimePicker" android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="6dp" android:backgroundTint="#1A2540" android:text="⏱️ 00時間 30分間（タップして時計入力）" android:textColor="#38BDF8" android:textSize="13sp" />
+                    <Button android:id="@+id/btnCreateInvite" android:layout_width="match_parent" android:layout_height="46dp" android:layout_marginTop="6dp" android:backgroundTint="#818CF8" android:text="🎫 招待リンクを発行＆コピー" android:textColor="#06101F" android:textStyle="bold" />
+
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:gravity="center_vertical" android:orientation="horizontal">
+                        <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="📋 発行済み招待リンク履歴" android:textColor="#E2E8F0" android:textSize="13sp" android:textStyle="bold" />
+                        <TextView android:id="@+id/txtInviteDeleteLockNote" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🔒 削除は管理者モードのみ" android:textColor="#94A3B8" android:textSize="10sp" />
+                        <Button android:id="@+id/btnAdminDeleteAllInvites" android:layout_width="wrap_content" android:layout_height="32dp" android:backgroundTint="#E11D48" android:text="🗑️ 一括削除" android:textColor="#FFFFFF" android:textSize="10sp" android:visibility="gone" />
+                    </LinearLayout>
+
+                    <LinearLayout android:id="@+id/inviteHistoryContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="vertical" />
                 </LinearLayout>
 
                 <!-- アクセスパスワード保護カード（全端末共通パス・ON/OFFのみ） -->

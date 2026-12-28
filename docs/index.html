@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LinkerDroid Web v1.7.1 - リンカードロイド</title>
+  <title>LinkerDroid Web v1.7.2 - リンカードロイド</title>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <meta name="theme-color" content="#0b1120" />
@@ -212,7 +212,7 @@
       <img src="icon.svg" alt="LinkerDroid" />
       <div>
         <div class="brand-title">リンカードロイド Web</div>
-        <div class="brand-sub">LinkerDroid Control Suite v1.7.1</div>
+        <div class="brand-sub">LinkerDroid Control Suite v1.7.2</div>
       </div>
     </div>
     <button id="googleLoginBtn" class="primary" style="width:100%;padding:12px">🔵 Googleアカウントでログイン</button>
@@ -263,7 +263,7 @@
     <div class="header-left">
       <img src="icon.svg" alt="LD" />
       <div>
-        <strong style="font-size:1.05rem">リンカードロイド v1.7.1</strong>
+        <strong style="font-size:1.05rem">リンカードロイド v1.7.2</strong>
         <div id="userEmailLabel" class="muted" style="font-size:0.75rem"></div>
       </div>
     </div>
@@ -324,7 +324,7 @@
         </a>
       </div>
       <div id="deviceGateList" class="gate-grid"></div>
-      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.7.1」で同じアカウントにログインし「常駐ON」にしてください。</p>
+      <p id="noDeviceGateMsg" class="muted mt hidden">接続可能なAndroid端末がまだありません。Android版「リンカードロイド v1.7.2」で同じアカウントにログインし「常駐ON」にしてください。</p>
 
       <div class="grid mt" style="margin-top:18px">
         <div class="item">
@@ -388,17 +388,29 @@
             <div id="dashActiveViewersList" class="list" style="max-height:170px"></div>
 
             <h3 class="mt" style="margin-top:16px">🎫 ワンタイム招待リンク発行</h3>
-            <div class="row">
-              <button id="webInviteViewBtn" class="sm primary" style="flex:1">👀 見る専リンク(30分)</button>
-              <button id="webInviteCtrlBtn" class="sm success" style="flex:1">🎮 操作OKリンク(30分)</button>
-            </div>
-            <div id="webInviteResult" class="item mt hidden">
-              <div id="webInviteUrlText" style="font-size:0.8rem;word-break:break-all"></div>
+            <div class="item">
+              <div class="row">
+                <select id="webInvPermSelect" style="flex:1">
+                  <option value="view">👀 見る専</option>
+                  <option value="control">🎮 操作可能</option>
+                </select>
+                <select id="webInvTimeModeSelect" style="flex:1">
+                  <option value="duration">⏱️ どのくらい（時間:分）</option>
+                  <option value="until">🕒 いつまで（終了時刻）</option>
+                </select>
+              </div>
               <div class="row mt">
-                <button id="webInviteCopyBtn" class="sm primary">📋 コピー</button>
-                <button id="webInviteRevokeBtn" class="sm danger">🗑️ 無効化</button>
+                <label id="webInvTimeLabel" style="margin:0;white-space:nowrap">⏱️ 有効時間 (HH:MM):</label>
+                <input id="webInvTimeInput" type="time" value="00:30" style="flex:1" />
+                <button id="webInviteIssueBtn" class="sm primary">🎫 発行＆コピー</button>
               </div>
             </div>
+            <div class="row mt" style="justify-content:space-between">
+              <strong style="font-size:0.86rem">📋 発行済み招待リンク履歴</strong>
+              <span id="webInvDelLockBadge" class="badge">🔒 削除は管理者モードのみ</span>
+              <button id="webInvClearAllAdminBtn" class="sm danger hidden">🗑️ 一括削除</button>
+            </div>
+            <div id="webInviteHistoryList" class="list" style="max-height:220px;margin-top:6px"></div>
           </div>
 
           <div class="card">
@@ -751,6 +763,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.7.1"></script>
+<script type="module" src="app.js?v=1.7.2"></script>
 </body>
 </html>
