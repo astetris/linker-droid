@@ -287,7 +287,7 @@
   <div class="container">
     <!-- 🛡️ インライン管理者設定（管理者モードON時のみ表示・パネルではなく通常画面に統合） -->
     <details id="inlineAdminCard" class="card hidden" style="margin-bottom:14px;border-color:#a855f7">
-      <summary style="cursor:pointer;font-weight:800;color:#c4b5fd;font-size:0.98rem">🛡️ 管理者設定（クリックで開閉：お知らせ・パスワード変更・全端末履歴消去）</summary>
+      <summary style="cursor:pointer;font-weight:800;color:#c4b5fd;font-size:0.98rem">🛡️ 管理者設定（クリックで開閉：お知らせ・パスワード変更・端末削除・全端末履歴消去）</summary>
       <div class="grid mt">
         <div>
           <label>📢 全端末向けお知らせバナー</label>
@@ -307,7 +307,7 @@
         <button id="adminTurnOffBtn" class="danger">🔒 管理者モードOFF</button>
       </div>
       <div class="mt">
-        <div class="muted" style="margin-bottom:6px"><strong>📜 端末別のアクセス履歴消去</strong></div>
+        <div class="muted" style="margin-bottom:6px"><strong>📜 端末別の管理（履歴消去・端末削除）</strong></div>
         <div id="adminDeviceList" class="list" style="max-height:180px"></div>
         <button id="adminClearAllLogsBtn" class="danger mt" style="width:100%">🗑️ 全端末のアクセス履歴を一括消去</button>
       </div>
@@ -763,6 +763,6 @@
   </div>
 </div>
 
-<script type="module" src="app.js?v=1.7.2-fix1"></script>
+<script type="module" src="app.js?v=1.7.2-fix2"></script>
 </body>
 </html>

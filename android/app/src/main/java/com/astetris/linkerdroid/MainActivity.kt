@@ -214,7 +214,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val idToken = task.getResult(ApiException::class.java).idToken ?: return@registerForActivityResult toast("トークン取得失敗（FirebaseのSHA-1を確認）")
             auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
-                .addOnSuccessListener { toast("Googleログイン成功！"); refreshUi(); startLinkerService() }
+                .addOnSuccessListener { toast("Googleログイン成功！"); completeLoginAndStartService() }
                 .addOnFailureListener { toast("認証失敗: ${it.message}") }
         } catch (e: ApiException) { toast("Googleログイン失敗 (code=${e.statusCode})") }
     }
@@ -440,12 +440,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnLogin).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
             if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
-            auth.signInWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
+            auth.signInWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); completeLoginAndStartService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
         findViewById<Button>(R.id.btnSignup).setOnClickListener {
             val e = editEmail.text.toString().trim(); val p = editPassword.text.toString()
             if (e.isEmpty() || p.length < 6) return@setOnClickListener toast("メールと6文字以上のパスワードを入力")
-            auth.createUserWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); toast("登録しました！"); refreshUi(); startLinkerService() }.addOnFailureListener { toast("失敗: ${it.message}") }
+            auth.createUserWithEmailAndPassword(e, p).addOnSuccessListener { editPassword.setText(""); toast("登録しました！"); completeLoginAndStartService() }.addOnFailureListener { toast("失敗: ${it.message}") }
         }
 
         findViewById<Button>(R.id.btnStartService).setOnClickListener { startLinkerService() }
@@ -804,6 +804,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 })
             }
+            if (s.id != mySessId) {
+                row.addView(Button(this).apply {
+                    text = "🗑️"
+                    textSize = 10f
+                    setTextColor(Color.WHITE)
+                    setBackgroundColor(Color.parseColor("#B91C1C"))
+                    setOnClickListener { deleteSessionAsAdmin(s.id, s.displayName.ifBlank { s.model }) }
+                })
+            }
             adminSessionsContainer.addView(row)
         }
     }
@@ -827,9 +836,16 @@ class MainActivity : AppCompatActivity() {
                 textSize = 12f
             })
             row.addView(Button(this).apply {
-                text = "🗑️ 履歴消去"
+                text = "🗑️ 履歴"
                 textSize = 10f
                 setOnClickListener { clearAccessLogsAsAdmin(listOf(devId), label.substringBefore(" (")) }
+            })
+            row.addView(Button(this).apply {
+                text = "🗑️ 削除"
+                textSize = 10f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#E11D48"))
+                setOnClickListener { deleteDeviceAsAdmin(devId, label.substringBefore(" (")) }
             })
             adminHistoryDevicesContainer.addView(row)
         }
@@ -855,10 +871,116 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun performLogout() {
+    private fun deleteSessionAsAdmin(sessId: String, label: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ セッション削除（管理者モード）")
+            .setMessage("「$label」をログイン中一覧から削除しますか？\n※ 稼働中の場合は一度ログアウトしてから削除してください（再ログインすると自動再追加されます）。")
+            .setPositiveButton("削除する") { _, _ ->
+                db.collection("users").document(uid).collection("sessions").document(sessId).delete()
+                    .addOnSuccessListener { toast("🗑️ $label のセッションを削除しました") }
+                    .addOnFailureListener { toast("❌ 削除失敗: ${it.message}") }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun deleteDeviceAsAdmin(devId: String, label: String) {
+        val uid = auth.currentUser?.uid ?: return
+        if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
+        val myId = DeviceInfoHelper.getDeviceId(this)
+        val isSelf = (devId == myId)
+        val msg = if (isSelf) {
+            "この端末「$label」を端末一覧から削除しますか？\n\n・この端末はログアウトされます。\n・再度ログインすると自動で一覧に追加されます。\n・アクセス履歴などの関連データも削除されます。"
+        } else {
+            "端末「$label」を削除しますか？\n\n・オンライン中の場合、その端末は自動でログアウトされます。\n・再度ログインすると自動で一覧に追加されます。\n・アクセス履歴などの関連データも削除されます。"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("🗑️ 端末削除（管理者モード）")
+            .setMessage(msg)
+            .setPositiveButton("削除する") { _, _ ->
+                val devRef = db.collection("users").document(uid).collection("devices").document(devId)
+                val sessRef = db.collection("users").document(uid).collection("sessions").document("and_$devId")
+                val subs = listOf("access_logs", "commands", "meta", "webrtc")
+
+                if (isSelf) {
+                    LinkerService.skipPresenceOnDestroy = true
+                    stopService(Intent(this, LinkerService::class.java))
+                    var remaining = subs.size
+                    val finishSelfDelete = {
+                        devRef.delete()
+                            .addOnCompleteListener { task ->
+                                if (task.isSuccessful) {
+                                    sessRef.delete().addOnCompleteListener {
+                                        toast("🗑️ この端末を削除しログアウトしました")
+                                        performLogout(skipPresenceWrite = true)
+                                    }
+                                } else {
+                                    LinkerService.skipPresenceOnDestroy = false
+                                    toast("❌ 端末削除失敗: ${task.exception?.message ?: "不明なエラー"}")
+                                }
+                            }
+                    }
+                    subs.forEach { sub ->
+                        devRef.collection(sub).get().addOnCompleteListener { task ->
+                            if (task.isSuccessful) {
+                                task.result?.documents?.forEach { it.reference.delete() }
+                            }
+                            remaining -= 1
+                            if (remaining == 0) finishSelfDelete()
+                        }
+                    }
+                } else {
+                    sessRef.set(
+                        mapOf("forceLogout" to true, "deletedDevice" to true, "online" to false),
+                        SetOptions.merge()
+                    )
+                    window.decorView.postDelayed({
+                        subs.forEach { sub ->
+                            devRef.collection(sub).get().addOnSuccessListener { snaps ->
+                                snaps.documents.forEach { it.reference.delete() }
+                            }
+                        }
+                        devRef.delete()
+                            .addOnSuccessListener { toast("🗑️ 端末「$label」を削除しました") }
+                            .addOnFailureListener { toast("❌ 端末削除失敗: ${it.message}") }
+                    }, 400L)
+                }
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
+    private fun completeLoginAndStartService() {
+        LinkerService.skipPresenceOnDestroy = false
         val uid = auth.currentUser?.uid
         val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
-        if (uid != null) {
+        if (uid == null) {
+            refreshUi()
+            startLinkerService()
+            return
+        }
+        db.collection("users").document(uid).collection("sessions").document(mySessId)
+            .set(
+                mapOf(
+                    "forceLogout" to false,
+                    "deletedDevice" to false,
+                    "online" to true,
+                    "lastSeen" to FieldValue.serverTimestamp()
+                ),
+                SetOptions.merge()
+            )
+            .addOnCompleteListener {
+                refreshUi()
+                startLinkerService()
+            }
+    }
+
+    private fun performLogout(skipPresenceWrite: Boolean = false) {
+        val uid = auth.currentUser?.uid
+        val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+        if (uid != null && !skipPresenceWrite) {
             db.collection("users").document(uid).collection("sessions").document(mySessId)
                 .set(mapOf("online" to false), SetOptions.merge())
         }
@@ -1442,9 +1564,18 @@ AlertDialog.Builder(this)
                 val items = mutableListOf<LoggedSession>()
                 snaps?.documents?.forEach { doc ->
                     if (doc.id == mySessId && doc.getBoolean("forceLogout") == true) {
-                        doc.reference.set(mapOf("forceLogout" to false, "online" to false), SetOptions.merge())
-                        toast("🛡️ 管理者からログアウトされました")
-                        performLogout()
+                        val deletedByAdmin = (doc.getBoolean("deletedDevice") == true)
+                        if (deletedByAdmin) {
+                            LinkerService.skipPresenceOnDestroy = true
+                            stopService(Intent(this, LinkerService::class.java))
+                            db.collection("users").document(uid).collection("devices").document(myId).delete()
+                            doc.reference.set(mapOf("forceLogout" to false, "deletedDevice" to false, "online" to false), SetOptions.merge())
+                                .addOnCompleteListener { doc.reference.delete() }
+                        } else {
+                            doc.reference.set(mapOf("forceLogout" to false, "online" to false), SetOptions.merge())
+                        }
+                        toast(if (deletedByAdmin) "🗑️ 管理者によりこの端末は削除・ログアウトされました" else "🛡️ 管理者からログアウトされました")
+                        performLogout(skipPresenceWrite = deletedByAdmin)
                         return@addSnapshotListener
                     }
                     val ts = (doc.get("lastSeen") as? Timestamp)?.toDate()?.time ?: 0L

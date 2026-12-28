@@ -655,12 +655,21 @@ function renderDeviceGate() {
     const shareBadge = d.screenSharing ? `<span class="badge" style="color:var(--success)">🖥️ 共有ON</span>` : "";
     const viewBadge = d.isBeingViewed ? `<span class="badge" style="color:var(--danger)">🔴 ${d.activeViewerCount > 1 ? d.activeViewerCount + "人閲覧中" : "アクセス中"}</span>` : "";
     const appLine = d.currentAppName ? `<div class="muted" style="font-size:0.76rem;margin-top:4px">📱 表示中: ${escapeHtml(d.currentAppName)}</div>` : "";
+    const adminDelBtn = adminModeOn ? `<div class="row mt" style="justify-content:flex-end"><button class="sm danger del-gate-dev">🗑️ 端末削除</button></div>` : "";
     card.innerHTML = `
       <div style="font-weight:800;font-size:1rem"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(d.name || d.model)}</div>
       <div class="muted mt">🔋 ${d.battery ?? "--"}% ・ v${escapeHtml(d.appVersion || "1.0")} ・ ${isOnline(d) ? "オンライン" : "オフライン"}</div>
       ${appLine}
       <div class="row mt">${lockBadge}${shareBadge}${viewBadge}</div>
+      ${adminDelBtn}
     `;
+    const delBtn = card.querySelector(".del-gate-dev");
+    if (delBtn) {
+      delBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        deleteDeviceAdmin(d.id, d.name || d.model || d.id);
+      };
+    }
     card.onclick = () => attemptUnlockDevice(d);
     box.appendChild(card);
   });
@@ -680,13 +689,14 @@ function renderSessionsLists() {
       const div = document.createElement("div");
       div.className = "item";
       div.style.padding = "8px 10px";
-      div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${on ? "🟢" : "⚪"} ${kind} ${escapeHtml(s.displayName || s.model)}${isMe ? " (自分)" : ""}</strong><div class="muted" style="font-size:0.74rem">${escapeHtml(s.os || s.model)} ・ ${time}${tgt}</div></div>${withKick && !isMe ? `<button class="sm danger kick-sess-btn">🚪 強制ログアウト</button>` : ""}</div>`;
+      div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${on ? "🟢" : "⚪"} ${kind} ${escapeHtml(s.displayName || s.model)}${isMe ? " (自分)" : ""}</strong><div class="muted" style="font-size:0.74rem">${escapeHtml(s.os || s.model)} ・ ${time}${tgt}</div></div>${withKick && !isMe ? `<div class="row"><button class="sm danger kick-sess-btn">🚪 強制ログアウト</button><button class="sm del-sess-btn" style="background:#b91c1c;color:#fff;border:none">🗑️ 削除</button></div>` : ""}</div>`;
       if (withKick && !isMe) {
         div.querySelector(".kick-sess-btn").onclick = async () => {
           if (!confirm(`「${s.displayName || s.model}」を強制ログアウトさせますか？`)) return;
           await setDoc(doc(db, "users", currentUser.uid, "sessions", s.id), { forceLogout: true, online: false }, { merge: true });
           showToast("🚪 強制ログアウトを送信しました");
         };
+        div.querySelector(".del-sess-btn").onclick = () => deleteSessionAdmin(s.id, s.displayName || s.model || s.id);
       }
       el.appendChild(div);
     });
@@ -908,6 +918,8 @@ function applyAdminModeUi() {
   $("webInvClearAllAdminBtn").classList.toggle("hidden", !on);
   renderWebInviteHistory();
   if (on) fillAdminFields();
+  renderDeviceGate();
+  renderAdminDevices();
   renderSessionsLists();
 }
 
@@ -974,6 +986,53 @@ async function clearAllDevicesLogsAdmin() {
   showToast("✅ 全端末のアクセス履歴を消去しました");
 }
 
+async function deleteSessionAdmin(sessId, label) {
+  if (!adminModeOn || !currentUser) return showToast("管理者モードをONにしてください");
+  if (!confirm(`セッション「${label}」を一覧から削除しますか？\n※ 稼働中の場合は一度ログアウトしてから削除してください（再ログインすると自動再追加されます）。`)) return;
+  try {
+    await deleteDoc(doc(db, "users", currentUser.uid, "sessions", sessId));
+    showToast(`🗑️ セッション「${label}」を削除しました`);
+  } catch (e) {
+    showToast("❌ セッション削除失敗: " + e.message);
+  }
+}
+
+async function deleteDeviceAdmin(deviceId, label) {
+  if (!adminModeOn || !currentUser) return showToast("管理者モードをONにしてください");
+  if (!confirm(`端末「${label}」を削除しますか？\n\n・オンライン中の場合、その端末は自動でログアウトされます。\n・再度ログインすると自動で一覧に追加されます。\n・アクセス履歴などの関連データも削除されます。`)) return;
+  const uid = currentUser.uid;
+  const wasUnlocked = (unlockedDeviceId === deviceId);
+  try {
+    await setDoc(
+      doc(db, "users", uid, "sessions", "and_" + deviceId),
+      { forceLogout: true, deletedDevice: true, online: false },
+      { merge: true }
+    ).catch(() => {});
+    await new Promise((r) => setTimeout(r, 400));
+
+    for (const sub of ["access_logs", "commands", "meta", "webrtc"]) {
+      try {
+        const s = await getDocs(collection(db, "users", uid, "devices", deviceId, sub));
+        for (const docSnap of s.docs) await deleteDoc(docSnap.ref).catch(() => {});
+      } catch {}
+    }
+
+    await deleteDoc(doc(db, "users", uid, "devices", deviceId));
+
+    if (wasUnlocked) {
+      stopRtcSession(true, true);
+      stopWebLocalTracks();
+      deviceUnsubs.forEach((f) => { try { f && f(); } catch {} }); deviceUnsubs = [];
+      unlockedDeviceId = null; unlockedPassHash = "";
+      publishWebSession(true);
+      updateGateVsWorkspace();
+    }
+    showToast(`🗑️ 端末「${label}」を削除しました`);
+  } catch (e) {
+    showToast("❌ 端末削除失敗: " + e.message);
+  }
+}
+
 function renderAdminDevices() {
   const box = $("adminDeviceList");
   if (!box) return;
@@ -981,8 +1040,9 @@ function renderAdminDevices() {
   devices.forEach((d) => {
     const div = document.createElement("div");
     div.className = "item";
-    div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${escapeHtml(d.name || d.id)}</strong><div class="muted">${isOnline(d) ? "🟢オンライン" : "⚪オフライン"} / 🔋${d.battery ?? "--"}% / ${d.accessPassEnabled ? "🔒パスON" : "🔓パスOFF"} / v${escapeHtml(d.appVersion || "1.0")}</div></div><button class="sm danger del-dev-logs">🗑️ 履歴消去</button></div>`;
+    div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${escapeHtml(d.name || d.id)}</strong><div class="muted">${isOnline(d) ? "🟢オンライン" : "⚪オフライン"} / 🔋${d.battery ?? "--"}% / ${d.accessPassEnabled ? "🔒パスON" : "🔓パスOFF"} / v${escapeHtml(d.appVersion || "1.0")}</div></div><div class="row"><button class="sm del-dev-logs">🗑️ 履歴消去</button><button class="sm danger del-dev">🗑️ 端末削除</button></div></div>`;
     div.querySelector(".del-dev-logs").onclick = () => clearDeviceAccessLogsAdmin(d.id, d.name || d.id);
+    div.querySelector(".del-dev").onclick = () => deleteDeviceAdmin(d.id, d.name || d.id);
     box.appendChild(div);
   });
 }

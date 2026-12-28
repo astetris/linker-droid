@@ -75,6 +75,7 @@ class LinkerService : Service() {
 
         @Volatile var isRunning = false
         @Volatile var currentToken: String = ""
+        @Volatile var skipPresenceOnDestroy: Boolean = false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -436,9 +437,23 @@ class LinkerService : Service() {
                 val activeNow = mutableSetOf<String>()
                 for (doc in snaps.documents) {
                     if (doc.id == mySessId && doc.getBoolean("forceLogout") == true) {
-                        doc.reference.set(mapOf("forceLogout" to false, "online" to false), SetOptions.merge())
+                        val deletedByAdmin = (doc.getBoolean("deletedDevice") == true)
+                        if (deletedByAdmin) {
+                            skipPresenceOnDestroy = true
+                            isRunning = false
+                            val myId = DeviceInfoHelper.getDeviceId(this)
+                            db.collection("users").document(uid).collection("devices").document(myId).delete()
+                            doc.reference.set(mapOf("forceLogout" to false, "deletedDevice" to false, "online" to false), SetOptions.merge())
+                                .addOnCompleteListener { doc.reference.delete() }
+                        } else {
+                            doc.reference.set(mapOf("forceLogout" to false, "online" to false), SetOptions.merge())
+                        }
                         mainHandler.post {
-                            Toast.makeText(this, "🛡️ 管理者からログアウトされました", Toast.LENGTH_LONG).show()
+                            Toast.makeText(
+                                this,
+                                if (deletedByAdmin) "🗑️ 管理者によりこの端末は削除・ログアウトされました" else "🛡️ 管理者からログアウトされました",
+                                Toast.LENGTH_LONG
+                            ).show()
                             auth.signOut()
                             stopSelf()
                         }
@@ -554,6 +569,7 @@ class LinkerService : Service() {
         val sessId = "and_$deviceId"
         scope.launch {
             while (isActive && isRunning) {
+                if (skipPresenceOnDestroy) break
                 try {
                     val data = DeviceInfoHelper.collectStatus(this@LinkerService, PORT, token).toMutableMap()
                     data["lastSeen"] = FieldValue.serverTimestamp()
@@ -816,6 +832,7 @@ class LinkerService : Service() {
     }
 
     private fun pushNow(uid: String) {
+        if (skipPresenceOnDestroy) return
         val deviceId = DeviceInfoHelper.getDeviceId(this)
         val data = DeviceInfoHelper.collectStatus(this, PORT, currentToken).toMutableMap()
         data["lastSeen"] = FieldValue.serverTimestamp()
@@ -872,12 +889,14 @@ class LinkerService : Service() {
         sessionsListener?.remove(); invitesListener?.remove()
         inviteCmdListeners.values.forEach { it.remove() }; inviteCmdListeners.clear()
         fileServer?.stop(); tts?.stop(); tts?.shutdown()
-        auth.currentUser?.uid?.let { uid ->
-            val myId = DeviceInfoHelper.getDeviceId(this)
-            db.collection("users").document(uid).collection("devices").document(myId)
-                .set(mapOf("online" to false, "screenSharing" to false, "privacyMode" to false, "isBeingViewed" to false, "activeViewerCount" to 0, "activeViewers" to emptyList<Any>()), SetOptions.merge())
-            db.collection("users").document(uid).collection("sessions").document("and_$myId")
-                .set(mapOf("online" to false), SetOptions.merge())
+        if (!skipPresenceOnDestroy) {
+            auth.currentUser?.uid?.let { uid ->
+                val myId = DeviceInfoHelper.getDeviceId(this)
+                db.collection("users").document(uid).collection("devices").document(myId)
+                    .set(mapOf("online" to false, "screenSharing" to false, "privacyMode" to false, "isBeingViewed" to false, "activeViewerCount" to 0, "activeViewers" to emptyList<Any>()), SetOptions.merge())
+                db.collection("users").document(uid).collection("sessions").document("and_$myId")
+                    .set(mapOf("online" to false), SetOptions.merge())
+            }
         }
         scope.cancel(); super.onDestroy()
     }
