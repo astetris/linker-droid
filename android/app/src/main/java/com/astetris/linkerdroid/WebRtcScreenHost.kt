@@ -165,9 +165,9 @@ object WebRtcScreenHost {
 
     fun getActiveViewersForFirestore(): List> {
         val snapshot: List<ActiveViewerInfo> = activeViewersSnapshot
-        val items = ArrayList>(snapshot.size)
+        val items: ArrayList> = ArrayList(snapshot.size)
         for (viewer in snapshot) {
-            val entry = LinkedHashMap<String, Any>()
+            val entry: LinkedHashMap<String, Any> = LinkedHashMap()
             entry["sessionId"] = viewer.sessionId
             entry["viewerName"] = viewer.viewerName
             entry["sessionMode"] = viewer.sessionMode
