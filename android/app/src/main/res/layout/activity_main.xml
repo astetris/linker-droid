@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.2 招待時計入力・一時無効・履歴管理"
+            android:text="LinkerDroid v1.7.3 管理者端末削除・招待・履歴管理"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
