@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.5.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.6.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.7.5.apk
+          path: LinkerDroid-v1.7.6.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.5
-          name: LinkerDroid v1.7.5 (自分見る専レーザーポインター・音量上下解除対応)
-          body: リンカードロイド v1.7.5（自分を見る専レーザーポインター化・相手遠隔操作の自動透過・フローティング/通知バー/アプリ内/音量上下同時押し解除に対応）
-          files: LinkerDroid-v1.7.5.apk
+          tag_name: v1.7.6
+          name: LinkerDroid v1.7.6 (通知ボタン整理・操作/画面隠し/パス/共有OFF)
+          body: リンカードロイド v1.7.6（常駐通知から自分ポインターボタンを削除し、相手操作ON/OFF・画面隠す・パスON/OFF・共有中のみ共有OFFに整理）
+          files: LinkerDroid-v1.7.6.apk

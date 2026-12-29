@@ -207,18 +207,26 @@ class LinkerService : Service() {
 
         val remoteBtnLabel = if (remoteAllowed) "👀 見る専へ" else "👆 操作許可"
         val remotePi = serviceActionIntent(31, ACTION_TOGGLE_REMOTE)
-        val bgmBtnLabel = if (bgmOn) "🔇 BGMオフ" else "🔊 BGMオン"
-        val bgmPi = serviceActionIntent(32, ACTION_TOGGLE_BGM)
         val passBtnLabel = if (passOn) "🔓 パスOFF" else "🔒 パスON"
         val passPi = serviceActionIntent(33, ACTION_TOGGLE_PASS)
         val privBtnLabel = if (privOn) "👁️ 画面表示" else "🙈 画面隠す"
         val privPi = serviceActionIntent(34, ACTION_TOGGLE_PRIVACY)
-        val localPtrBtnLabel = if (localPtrOn) "🔓 ポインター解除" else "🎯 自分ポインター"
-        val localPtrPi = serviceActionIntent(35, ACTION_TOGGLE_LOCAL_POINTER)
+        val stopScreenPi = serviceActionIntent(22, ACTION_STOP_SCREEN)
 
         val localPtrTag = if (localPtrOn) "🎯自分ポインター | " else ""
         val privTag = if (privOn) "🙈隠し中 | " else ""
         val stateLine = "$localPtrTag$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
+
+        fun applyActions(b: NotificationCompat.Builder): NotificationCompat.Builder {
+            b.addAction(0, remoteBtnLabel, remotePi)
+            b.addAction(0, privBtnLabel, privPi)
+            if (WebRtcScreenHost.isCapturing) {
+                b.addAction(0, "⏹ 共有OFF", stopScreenPi)
+            } else {
+                b.addAction(0, passBtnLabel, passPi)
+            }
+            return b
+        }
 
         val discTitle = disconnectBannerTitle
         val discBody = disconnectBannerBody
@@ -231,24 +239,13 @@ class LinkerService : Service() {
                 .setOnlyAlertOnce(!alertMode)
                 .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
-                .addAction(0, localPtrBtnLabel, localPtrPi)
-            if (WebRtcScreenHost.isSessionActive) {
-                b.addAction(0, privBtnLabel, privPi)
-                b.addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
-            } else if (WebRtcScreenHost.isCapturing) {
-                b.addAction(0, privBtnLabel, privPi)
-                b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
-            } else {
-                b.addAction(0, remoteBtnLabel, remotePi)
-                b.addAction(0, passBtnLabel, passPi)
-            }
-            return b.build()
+            return applyActions(b).build()
         }
 
         if (WebRtcScreenHost.isSessionActive) {
             val viewer = WebRtcScreenHost.activeViewerName.ifBlank { "別端末" }
             val lbl = WebRtcScreenHost.modeLabelForLog(WebRtcScreenHost.activeSessionMode, WebRtcScreenHost.activeViewOnly)
-            return NotificationCompat.Builder(this, if (alertMode) CHANNEL_ACCESS_ID else CHANNEL_ID)
+            val b = NotificationCompat.Builder(this, if (alertMode) CHANNEL_ACCESS_ID else CHANNEL_ID)
                 .setContentTitle("🔴 アクセス中：$viewer")
                 .setContentText("$lbl ｜ $stateLine")
                 .setSmallIcon(R.drawable.ic_launcher_ld)
@@ -257,10 +254,7 @@ class LinkerService : Service() {
                 .setOnlyAlertOnce(!alertMode)
                 .setPriority(if (alertMode) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
                 .setContentIntent(openIntent)
-                .addAction(0, localPtrBtnLabel, localPtrPi)
-                .addAction(0, privBtnLabel, privPi)
-                .addAction(0, "⛔ 切断", serviceActionIntent(21, ACTION_DISCONNECT_VIEWER))
-                .build()
+            return applyActions(b).build()
         }
 
         val ip = DeviceInfoHelper.getLocalIpAddress()
@@ -275,16 +269,7 @@ class LinkerService : Service() {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(openIntent)
-            .addAction(0, localPtrBtnLabel, localPtrPi)
-
-        if (WebRtcScreenHost.isCapturing) {
-            b.addAction(0, privBtnLabel, privPi)
-            b.addAction(0, "⏹ 共有OFF", serviceActionIntent(22, ACTION_STOP_SCREEN))
-        } else {
-            b.addAction(0, remoteBtnLabel, remotePi)
-            b.addAction(0, passBtnLabel, passPi)
-        }
-        return b.build()
+        return applyActions(b).build()
     }
 
     private fun updateSingleNotification(alertMode: Boolean = false) {
