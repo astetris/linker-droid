@@ -158,11 +158,20 @@ class LinkerAccessibilityService : AccessibilityService() {
     override fun onMotionEvent(event: MotionEvent) {
         if (!localPointerMode) return
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
-        val mx = if (event.rawX != 0f || event.rawY != 0f) event.rawX else event.x
-        val my = if (event.rawX != 0f || event.rawY != 0f) event.rawY else event.y
         val action = event.actionMasked
 
-        // フローティングボタン上でのマウスクリックでもON/OFF切替（実スクリーン座標で判定）
+        // マウスのスクロールボタン（ホイール押し込み / 中クリック）で即解除
+        val isMiddlePress = (action == MotionEvent.ACTION_BUTTON_PRESS && event.actionButton == MotionEvent.BUTTON_TERTIARY) ||
+            (action == MotionEvent.ACTION_DOWN && (event.buttonState and MotionEvent.BUTTON_TERTIARY) != 0)
+        if (isMiddlePress) {
+            setLocalPointerMode(false, "🔓 ホイール押し込みで解除しました")
+            return
+        }
+
+        val mx = if (event.rawX != 0f || event.rawY != 0f) event.rawX else event.x
+        val my = if (event.rawX != 0f || event.rawY != 0f) event.rawY else event.y
+
+        // フローティングボタン上でのマウスクリックでも解除（実スクリーン座標で判定）
         if (action == MotionEvent.ACTION_DOWN) {
             val fv = floatingView
             if (fv != null && fv.width > 0 && fv.height > 0) {
@@ -173,7 +182,7 @@ class LinkerAccessibilityService : AccessibilityService() {
                     my >= loc[1].toFloat() &&
                     my <= (loc[1] + fv.height).toFloat()
                 if (inBtn) {
-                    toggleLocalPointerMode("マウスクリック")
+                    setLocalPointerMode(false, "🔓 フローティングから解除しました")
                     return
                 }
             }
@@ -510,7 +519,7 @@ class LinkerAccessibilityService : AccessibilityService() {
     fun toggleLocalPointerMode(sourceLabel: String = "") {
         val next = !localPointerMode
         val msg = if (next) {
-            "🖱️ マウスレーザーON（相手操作と同時OK／音量↑↓同時押しで解除）"
+            "🖱️ マウスレーザーON（ホイール押し込み／音量↑↓で解除）"
         } else {
             if (sourceLabel.isNotEmpty()) "🔓 マウスレーザー解除（$sourceLabel）" else "🔓 マウスレーザー解除"
         }
@@ -840,7 +849,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             val half = framePaint.strokeWidth * 0.5f
             canvas.drawRect(half, half, width - half, height - half, framePaint)
 
-            val label = "🖱️ マウスレーザー中（音量↑↓同時押しで解除）"
+            val label = "🖱️ マウスレーザー中（ホイール押込／音量↑↓で解除）"
             val tw = badgeTextPaint.measureText(label)
             val padH = 12f * density
             val pillH = 26f * density
