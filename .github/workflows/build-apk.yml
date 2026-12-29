@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.6.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.7.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.7.6.apk
+          path: LinkerDroid-v1.7.7.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.6
-          name: LinkerDroid v1.7.6 (通知ボタン整理・操作/画面隠し/パス/共有OFF)
-          body: リンカードロイド v1.7.6（常駐通知から自分ポインターボタンを削除し、相手操作ON/OFF・画面隠す・パスON/OFF・共有中のみ共有OFFに整理）
-          files: LinkerDroid-v1.7.6.apk
+          tag_name: v1.7.7
+          name: LinkerDroid v1.7.7 (通知整理・自分ポインター中のWeb遠隔操作透過修正)
+          body: リンカードロイド v1.7.7（常駐通知のボタンを操作/画面隠し/パス/共有OFFに整理し、自分ポインターON中でもWebからの遠隔操作が透過するよう2層化へ修正）
+          files: LinkerDroid-v1.7.7.apk

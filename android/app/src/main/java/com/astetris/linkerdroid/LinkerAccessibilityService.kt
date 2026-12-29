@@ -76,11 +76,14 @@ class LinkerAccessibilityService : AccessibilityService() {
     private var pointerView: LaserPointerOverlayView? = null
     private var hidePointerRunnable: Runnable? = null
     private var lastUrlScanAt = 0L
-    private var localOverlayView: LocalLaserPointerView? = null
-    private var localOverlayLp: WindowManager.LayoutParams? = null
+    private var localVisualView: LocalLaserPointerView? = null
+    private var localTouchCatcherView: LocalTouchCatcherView? = null
     private var floatingView: FloatingPointerToggleView? = null
     private var floatingLp: WindowManager.LayoutParams? = null
+    private var savedFloatingX: Int? = null
+    private var savedFloatingY: Int? = null
     private var remoteGestureDepth = 0
+    private var restoreTouchCatcherRunnable: Runnable? = null
 
     private var volUpPressed = false
     private var volDownPressed = false
@@ -449,6 +452,15 @@ class LinkerAccessibilityService : AccessibilityService() {
         } catch (_: Throwable) {}
     }
 
+    private fun safeRemoveView(v: View) {
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        try {
+            wm.removeViewImmediate(v)
+        } catch (_: Throwable) {
+            try { wm.removeView(v) } catch (_: Throwable) {}
+        }
+    }
+
     fun toggleLocalPointerMode(sourceLabel: String = "") {
         val next = !localPointerMode
         val msg = if (next) {
@@ -462,19 +474,16 @@ class LinkerAccessibilityService : AccessibilityService() {
     fun setLocalPointerMode(enabled: Boolean, toastMsg: String? = null) {
         mainHandler.post {
             if (localPointerMode == enabled) {
-                if (enabled && localOverlayView == null) showLocalPointerOverlay()
+                if (enabled && localVisualView == null) showLocalPointerOverlay()
                 notifyPointerStateChanged()
                 return@post
             }
             localPointerMode = enabled
             remoteGestureDepth = 0
+            restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
+            restoreTouchCatcherRunnable = null
             if (enabled) {
                 showLocalPointerOverlay()
-                // フローティングアイコンが常に最前面に来るよう再配置
-                if (floatingButtonEnabled) {
-                    removeFloatingButtonOverlay()
-                    updateFloatingButtonOverlay()
-                }
                 vibratePointerFeedback(55L)
             } else {
                 removeLocalPointerOverlay()
@@ -501,10 +510,40 @@ class LinkerAccessibilityService : AccessibilityService() {
     }
 
     private fun showLocalPointerOverlay() {
-        if (localOverlayView != null) return
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        // 1) 表示専用レイヤー（常に FLAG_NOT_TOUCHABLE で遠隔操作を一切妨げない）
+        if (localVisualView == null) {
+            try {
+                val vis = LocalLaserPointerView(this)
+                val visLp = WindowManager.LayoutParams(
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.MATCH_PARENT,
+                    WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                        WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                        WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    PixelFormat.TRANSLUCENT
+                ).apply { gravity = Gravity.TOP or Gravity.START }
+                wm.addView(vis, visLp)
+                localVisualView = vis
+            } catch (_: Throwable) {
+                localPointerMode = false
+                return
+            }
+        }
+        // 2) タッチ吸収レイヤー（遠隔操作中はウィンドウごと即座に外す）
+        if (remoteGestureDepth == 0) {
+            attachTouchCatcher()
+        }
+    }
+
+    private fun attachTouchCatcher() {
+        if (!localPointerMode || localTouchCatcherView != null) return
         try {
             val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val v = LocalLaserPointerView(this)
+            val catcher = LocalTouchCatcherView(this) { ev ->
+                localVisualView?.handleExternalTouch(ev)
+            }
             val lp = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,
@@ -513,21 +552,37 @@ class LinkerAccessibilityService : AccessibilityService() {
                     WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT
             ).apply { gravity = Gravity.TOP or Gravity.START }
-            wm.addView(v, lp)
-            localOverlayView = v
-            localOverlayLp = lp
-        } catch (_: Throwable) {
-            localPointerMode = false
-        }
+            wm.addView(catcher, lp)
+            localTouchCatcherView = catcher
+            // フローティングボタンを常にタッチ吸収レイヤーより手前に保つ
+            if (floatingButtonEnabled) {
+                bringFloatingButtonToFront()
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun detachTouchCatcherImmediate(): Boolean {
+        val v = localTouchCatcherView ?: return false
+        localTouchCatcherView = null
+        safeRemoveView(v)
+        return true
     }
 
     private fun removeLocalPointerOverlay() {
-        val v = localOverlayView ?: return
-        localOverlayView = null
-        localOverlayLp = null
-        try {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
-        } catch (_: Throwable) {}
+        restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
+        restoreTouchCatcherRunnable = null
+        detachTouchCatcherImmediate()
+        val vis = localVisualView
+        localVisualView = null
+        if (vis != null) safeRemoveView(vis)
+    }
+
+    private fun bringFloatingButtonToFront() {
+        if (!floatingButtonEnabled) return
+        if (floatingView != null) {
+            removeFloatingButtonOverlay()
+        }
+        updateFloatingButtonOverlay()
     }
 
     private fun updateFloatingButtonOverlay() {
@@ -542,6 +597,8 @@ class LinkerAccessibilityService : AccessibilityService() {
             val sizePx = (52f * density).toInt().coerceAtLeast(96)
             val marginPx = (12f * density).toInt()
             val (w, h) = screenSize()
+            val initX = savedFloatingX ?: (w.toInt() - sizePx - marginPx).coerceAtLeast(0)
+            val initY = savedFloatingY ?: (h * 0.42f).toInt().coerceAtLeast(140)
             val lp = WindowManager.LayoutParams(
                 sizePx,
                 sizePx,
@@ -551,8 +608,8 @@ class LinkerAccessibilityService : AccessibilityService() {
                 PixelFormat.TRANSLUCENT
             ).apply {
                 gravity = Gravity.TOP or Gravity.START
-                x = (w.toInt() - sizePx - marginPx).coerceAtLeast(0)
-                y = (h * 0.42f).toInt().coerceAtLeast(140)
+                x = initX.coerceIn(0, (w.toInt() - sizePx).coerceAtLeast(0))
+                y = initY.coerceIn(0, (h.toInt() - sizePx).coerceAtLeast(0))
             }
             val v = FloatingPointerToggleView(
                 ctx = this,
@@ -560,6 +617,7 @@ class LinkerAccessibilityService : AccessibilityService() {
                 wm = wm,
                 screenBounds = { screenSize() },
                 isActive = { localPointerMode },
+                onPositionChanged = { nx, ny -> savedFloatingX = nx; savedFloatingY = ny },
                 onTap = { toggleLocalPointerMode("フローティング") }
             )
             wm.addView(v, lp)
@@ -572,13 +630,12 @@ class LinkerAccessibilityService : AccessibilityService() {
         val v = floatingView ?: return
         floatingView = null
         floatingLp = null
-        try {
-            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(v)
-        } catch (_: Throwable) {}
+        safeRemoveView(v)
     }
 
-    private fun setOverlaysPassThrough(passThrough: Boolean) {
-        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+    private fun setFloatingPassThrough(passThrough: Boolean) {
+        val fv = floatingView ?: return
+        val flp = floatingLp ?: return
         val baseFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
         val newFlags = if (passThrough) {
@@ -586,55 +643,77 @@ class LinkerAccessibilityService : AccessibilityService() {
         } else {
             baseFlags
         }
-        val lv = localOverlayView
-        val llp = localOverlayLp
-        if (lv != null && llp != null && llp.flags != newFlags) {
-            llp.flags = newFlags
-            try { wm.updateViewLayout(lv, llp) } catch (_: Throwable) {}
-        }
-        val fv = floatingView
-        val flp = floatingLp
-        if (fv != null && flp != null && flp.flags != newFlags) {
+        if (flp.flags != newFlags) {
             flp.flags = newFlags
-            try { wm.updateViewLayout(fv, flp) } catch (_: Throwable) {}
+            try {
+                (getSystemService(Context.WINDOW_SERVICE) as WindowManager).updateViewLayout(fv, flp)
+            } catch (_: Throwable) {}
         }
     }
 
     private fun dispatchRemoteGesture(gesture: GestureDescription, fallbackMs: Long) {
         mainHandler.post {
-            val needPassThrough = (localPointerMode && localOverlayView != null) || (floatingView != null)
-            if (!needPassThrough) {
+            restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
+            restoreTouchCatcherRunnable = null
+
+            val removedCatcher = detachTouchCatcherImmediate()
+            val hasFloating = (floatingView != null)
+            if (!localPointerMode && !removedCatcher && !hasFloating) {
                 try { dispatchGesture(gesture, null, null) } catch (_: Throwable) {}
                 return@post
             }
+
             remoteGestureDepth++
-            setOverlaysPassThrough(true)
+            if (hasFloating) setFloatingPassThrough(true)
+
+            // タッチ吸収ウィンドウを外した直後は InputDispatcher 反映のため少し待つ
+            val preDelayMs = if (removedCatcher) 110L else 20L
             var finished = false
-            val restore = Runnable {
+            val onDone = Runnable {
                 if (finished) return@Runnable
                 finished = true
                 remoteGestureDepth = (remoteGestureDepth - 1).coerceAtLeast(0)
                 if (remoteGestureDepth == 0) {
-                    setOverlaysPassThrough(false)
+                    setFloatingPassThrough(false)
+                    if (localPointerMode) {
+                        val reattach = Runnable {
+                            restoreTouchCatcherRunnable = null
+                            if (localPointerMode && remoteGestureDepth == 0) {
+                                attachTouchCatcher()
+                            }
+                        }
+                        restoreTouchCatcherRunnable = reattach
+                        mainHandler.postDelayed(reattach, 450L)
+                    }
                 }
             }
-            mainHandler.postDelayed(restore, fallbackMs)
+            mainHandler.postDelayed(onDone, preDelayMs + fallbackMs)
             mainHandler.postDelayed({
                 try {
                     val cb = object : GestureResultCallback() {
                         override fun onCompleted(gestureDescription: GestureDescription?) {
-                            mainHandler.post(restore)
+                            mainHandler.post(onDone)
                         }
                         override fun onCancelled(gestureDescription: GestureDescription?) {
-                            mainHandler.post(restore)
+                            mainHandler.post(onDone)
                         }
                     }
                     val ok = dispatchGesture(gesture, cb, mainHandler)
-                    if (!ok) mainHandler.post(restore)
+                    if (!ok) mainHandler.post(onDone)
                 } catch (_: Throwable) {
-                    mainHandler.post(restore)
+                    mainHandler.post(onDone)
                 }
-            }, 28L)
+            }, preDelayMs)
+        }
+    }
+
+    private class LocalTouchCatcherView(
+        ctx: Context,
+        private val onTouchForward: (MotionEvent) -> Unit
+    ) : View(ctx) {
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            onTouchForward(event)
+            return true
         }
     }
 
@@ -692,7 +771,7 @@ class LinkerAccessibilityService : AccessibilityService() {
         }
         private val badgeRect = RectF()
 
-        override fun onTouchEvent(event: MotionEvent): Boolean {
+        fun handleExternalTouch(event: MotionEvent) {
             val now = SystemClock.uptimeMillis()
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
@@ -716,7 +795,6 @@ class LinkerAccessibilityService : AccessibilityService() {
                     invalidate()
                 }
             }
-            return true
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -727,11 +805,9 @@ class LinkerAccessibilityService : AccessibilityService() {
                 trail.removeAt(0)
             }
 
-            // 画面外周にうっすら枠を表示してポインターモード中と一目で分かるようにする
             val half = framePaint.strokeWidth * 0.5f
             canvas.drawRect(half, half, width - half, height - half, framePaint)
 
-            // 上部の小さなステータスバッジ
             val label = "🎯 自分ポインター中（音量↑↓同時押しで解除）"
             val tw = badgeTextPaint.measureText(label)
             val padH = 12f * density
@@ -744,7 +820,6 @@ class LinkerAccessibilityService : AccessibilityService() {
             val textY = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
             canvas.drawText(label, cx, textY, badgeTextPaint)
 
-            // レーザー軌跡
             for (i in 1 until trail.size) {
                 val p0 = trail[i - 1]
                 val p1 = trail[i]
@@ -760,7 +835,6 @@ class LinkerAccessibilityService : AccessibilityService() {
                 canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailCorePaint)
             }
 
-            // 指を置いている間のレーザー先端
             if (isTouching && curX >= 0f && curY >= 0f) {
                 canvas.drawCircle(curX, curY, 24f * density, haloPaint)
                 canvas.drawCircle(curX, curY, 13f * density, ringPaint)
@@ -779,6 +853,7 @@ class LinkerAccessibilityService : AccessibilityService() {
         private val wm: WindowManager,
         private val screenBounds: () -> Pair<Float, Float>,
         private val isActive: () -> Boolean,
+        private val onPositionChanged: (Int, Int) -> Unit,
         private val onTap: () -> Unit
     ) : View(ctx) {
         private val density = ctx.resources.displayMetrics.density
@@ -824,6 +899,7 @@ class LinkerAccessibilityService : AccessibilityService() {
                         val maxY = (sh.toInt() - height).coerceAtLeast(0)
                         lp.x = (startX + dx.toInt()).coerceIn(0, maxX)
                         lp.y = (startY + dy.toInt()).coerceIn(0, maxY)
+                        onPositionChanged(lp.x, lp.y)
                         try { wm.updateViewLayout(this, lp) } catch (_: Throwable) {}
                     }
                     return true
@@ -851,11 +927,9 @@ class LinkerAccessibilityService : AccessibilityService() {
             canvas.drawCircle(cx, cy, r, bgPaint)
             canvas.drawCircle(cx, cy, r, borderPaint)
 
-            // レーザーアイコン（中心点＋リング）
             dotPaint.color = if (active) Color.WHITE else Color.parseColor("#FF2A6D")
             canvas.drawCircle(cx, cy - 5f * density, 6f * density, dotPaint)
             canvas.drawText(if (active) "ON" else "見る専", cx, cy + 12f * density, subTextPaint)
         }
     }
-
 }

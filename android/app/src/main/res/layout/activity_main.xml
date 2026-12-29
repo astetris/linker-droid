@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.6 自分ポインター・招待リンク名・管理者端末削除"
+            android:text="LinkerDroid v1.7.7 自分ポインター・招待リンク名・管理者端末削除"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
