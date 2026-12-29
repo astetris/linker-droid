@@ -26,6 +26,7 @@ import android.os.SystemClock
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.widget.Toast
@@ -77,13 +78,11 @@ class LinkerAccessibilityService : AccessibilityService() {
     private var hidePointerRunnable: Runnable? = null
     private var lastUrlScanAt = 0L
     private var localVisualView: LocalLaserPointerView? = null
-    private var localTouchCatcherView: LocalTouchCatcherView? = null
     private var floatingView: FloatingPointerToggleView? = null
     private var floatingLp: WindowManager.LayoutParams? = null
     private var savedFloatingX: Int? = null
     private var savedFloatingY: Int? = null
     private var remoteGestureDepth = 0
-    private var restoreTouchCatcherRunnable: Runnable? = null
 
     private var volUpPressed = false
     private var volDownPressed = false
@@ -154,6 +153,31 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     override fun onInterrupt() {}
 
+    override fun onMotionEvent(event: MotionEvent) {
+        if (!localPointerMode) return
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE)) return
+        val mx = if (event.rawX != 0f || event.rawY != 0f) event.rawX else event.x
+        val my = if (event.rawX != 0f || event.rawY != 0f) event.rawY else event.y
+        val action = event.actionMasked
+
+        // フローティングボタン上でのマウスクリックでもON/OFF切替できるようにする
+        if (action == MotionEvent.ACTION_DOWN) {
+            val fv = floatingView
+            val flp = floatingLp
+            if (fv != null && flp != null && fv.width > 0 && fv.height > 0) {
+                val inBtn = mx >= flp.x.toFloat() &&
+                    mx <= (flp.x + fv.width).toFloat() &&
+                    my >= flp.y.toFloat() &&
+                    my <= (flp.y + fv.height).toFloat()
+                if (inBtn) {
+                    toggleLocalPointerMode("マウスクリック")
+                    return
+                }
+            }
+        }
+        localVisualView?.handleMouseMotion(action, mx, my)
+    }
+
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         val ev = event ?: return super.onKeyEvent(event)
         val code = ev.keyCode
@@ -198,6 +222,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             screenOffRegistered = false
         }
         removePointerOverlay()
+        applyMouseIntercept(false)
         removeLocalPointerOverlay()
         removeFloatingButtonOverlay()
         localPointerMode = false
@@ -461,31 +486,61 @@ class LinkerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun applyMouseIntercept(enabled: Boolean): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return false
+        }
+        return try {
+            val info = serviceInfo ?: return false
+            val target = if (enabled) InputDevice.SOURCE_MOUSE else 0
+            if (info.getMotionEventSources() != target) {
+                info.setMotionEventSources(target)
+                serviceInfo = info
+            }
+            true
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     fun toggleLocalPointerMode(sourceLabel: String = "") {
         val next = !localPointerMode
         val msg = if (next) {
-            "🎯 自分ポインターON（音量↑↓同時押しでも解除）"
+            "🖱️ マウスレーザーON（相手操作と同時OK／音量↑↓同時押しで解除）"
         } else {
-            if (sourceLabel.isNotEmpty()) "🔓 自分ポインター解除（$sourceLabel）" else "🔓 自分ポインター解除"
+            if (sourceLabel.isNotEmpty()) "🔓 マウスレーザー解除（$sourceLabel）" else "🔓 マウスレーザー解除"
         }
         setLocalPointerMode(next, msg)
     }
 
     fun setLocalPointerMode(enabled: Boolean, toastMsg: String? = null) {
         mainHandler.post {
+            if (enabled && Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                Toast.makeText(this, "BluetoothマウスレーザーモードはAndroid 14以降で利用できます", Toast.LENGTH_LONG).show()
+                return@post
+            }
             if (localPointerMode == enabled) {
-                if (enabled && localVisualView == null) showLocalPointerOverlay()
+                if (enabled) {
+                    if (localVisualView == null) showLocalPointerOverlay()
+                    applyMouseIntercept(true)
+                }
                 notifyPointerStateChanged()
                 return@post
             }
             localPointerMode = enabled
-            remoteGestureDepth = 0
-            restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
-            restoreTouchCatcherRunnable = null
             if (enabled) {
                 showLocalPointerOverlay()
+                val ok = applyMouseIntercept(true)
+                if (!ok) {
+                    localPointerMode = false
+                    removeLocalPointerOverlay()
+                    Toast.makeText(this, "マウスイベントの取得に失敗しました（ユーザー補助を再ONしてください）", Toast.LENGTH_LONG).show()
+                    notifyPointerStateChanged()
+                    return@post
+                }
                 vibratePointerFeedback(55L)
             } else {
+                applyMouseIntercept(false)
                 removeLocalPointerOverlay()
                 vibratePointerFeedback(95L)
             }
@@ -511,7 +566,7 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     private fun showLocalPointerOverlay() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        // 1) 表示専用レイヤー（常に FLAG_NOT_TOUCHABLE で遠隔操作を一切妨げない）
+        // 表示専用レイヤーのみ（常に FLAG_NOT_TOUCHABLE なので相手操作と100%同時動作）
         if (localVisualView == null) {
             try {
                 val vis = LocalLaserPointerView(this)
@@ -526,52 +581,16 @@ class LinkerAccessibilityService : AccessibilityService() {
                 ).apply { gravity = Gravity.TOP or Gravity.START }
                 wm.addView(vis, visLp)
                 localVisualView = vis
+                if (floatingButtonEnabled) {
+                    bringFloatingButtonToFront()
+                }
             } catch (_: Throwable) {
                 localPointerMode = false
-                return
             }
         }
-        // 2) タッチ吸収レイヤー（遠隔操作中はウィンドウごと即座に外す）
-        if (remoteGestureDepth == 0) {
-            attachTouchCatcher()
-        }
-    }
-
-    private fun attachTouchCatcher() {
-        if (!localPointerMode || localTouchCatcherView != null) return
-        try {
-            val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-            val catcher = LocalTouchCatcherView(this) { ev ->
-                localVisualView?.handleExternalTouch(ev)
-            }
-            val lp = WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT
-            ).apply { gravity = Gravity.TOP or Gravity.START }
-            wm.addView(catcher, lp)
-            localTouchCatcherView = catcher
-            // フローティングボタンを常にタッチ吸収レイヤーより手前に保つ
-            if (floatingButtonEnabled) {
-                bringFloatingButtonToFront()
-            }
-        } catch (_: Throwable) {}
-    }
-
-    private fun detachTouchCatcherImmediate(): Boolean {
-        val v = localTouchCatcherView ?: return false
-        localTouchCatcherView = null
-        safeRemoveView(v)
-        return true
     }
 
     private fun removeLocalPointerOverlay() {
-        restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
-        restoreTouchCatcherRunnable = null
-        detachTouchCatcherImmediate()
         val vis = localVisualView
         localVisualView = null
         if (vis != null) safeRemoveView(vis)
@@ -653,21 +672,13 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     private fun dispatchRemoteGesture(gesture: GestureDescription, fallbackMs: Long) {
         mainHandler.post {
-            restoreTouchCatcherRunnable?.let { mainHandler.removeCallbacks(it) }
-            restoreTouchCatcherRunnable = null
-
-            val removedCatcher = detachTouchCatcherImmediate()
             val hasFloating = (floatingView != null)
-            if (!localPointerMode && !removedCatcher && !hasFloating) {
+            if (!hasFloating) {
                 try { dispatchGesture(gesture, null, null) } catch (_: Throwable) {}
                 return@post
             }
-
             remoteGestureDepth++
-            if (hasFloating) setFloatingPassThrough(true)
-
-            // タッチ吸収ウィンドウを外した直後は InputDispatcher 反映のため少し待つ
-            val preDelayMs = if (removedCatcher) 110L else 20L
+            setFloatingPassThrough(true)
             var finished = false
             val onDone = Runnable {
                 if (finished) return@Runnable
@@ -675,45 +686,23 @@ class LinkerAccessibilityService : AccessibilityService() {
                 remoteGestureDepth = (remoteGestureDepth - 1).coerceAtLeast(0)
                 if (remoteGestureDepth == 0) {
                     setFloatingPassThrough(false)
-                    if (localPointerMode) {
-                        val reattach = Runnable {
-                            restoreTouchCatcherRunnable = null
-                            if (localPointerMode && remoteGestureDepth == 0) {
-                                attachTouchCatcher()
-                            }
-                        }
-                        restoreTouchCatcherRunnable = reattach
-                        mainHandler.postDelayed(reattach, 450L)
-                    }
                 }
             }
-            mainHandler.postDelayed(onDone, preDelayMs + fallbackMs)
-            mainHandler.postDelayed({
-                try {
-                    val cb = object : GestureResultCallback() {
-                        override fun onCompleted(gestureDescription: GestureDescription?) {
-                            mainHandler.post(onDone)
-                        }
-                        override fun onCancelled(gestureDescription: GestureDescription?) {
-                            mainHandler.post(onDone)
-                        }
+            mainHandler.postDelayed(onDone, fallbackMs)
+            try {
+                val cb = object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        mainHandler.post(onDone)
                     }
-                    val ok = dispatchGesture(gesture, cb, mainHandler)
-                    if (!ok) mainHandler.post(onDone)
-                } catch (_: Throwable) {
-                    mainHandler.post(onDone)
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        mainHandler.post(onDone)
+                    }
                 }
-            }, preDelayMs)
-        }
-    }
-
-    private class LocalTouchCatcherView(
-        ctx: Context,
-        private val onTouchForward: (MotionEvent) -> Unit
-    ) : View(ctx) {
-        override fun onTouchEvent(event: MotionEvent): Boolean {
-            onTouchForward(event)
-            return true
+                val ok = dispatchGesture(gesture, cb, mainHandler)
+                if (!ok) mainHandler.post(onDone)
+            } catch (_: Throwable) {
+                mainHandler.post(onDone)
+            }
         }
     }
 
@@ -721,15 +710,17 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     private class LocalLaserPointerView(ctx: Context) : View(ctx) {
         private val trail = ArrayList<TrailPt>(96)
-        private var isTouching = false
+        private var hasPointer = false
+        private var isClicking = false
         private var curX = -1f
         private var curY = -1f
+        private var lastMoveAt = 0L
         private val density = ctx.resources.displayMetrics.density
 
         private val framePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.parseColor("#66FF2A6D")
+            color = Color.parseColor("#55FF2A6D")
             style = Paint.Style.STROKE
-            strokeWidth = 3f * density
+            strokeWidth = 2.5f * density
         }
         private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.parseColor("#B80B1120")
@@ -771,27 +762,40 @@ class LinkerAccessibilityService : AccessibilityService() {
         }
         private val badgeRect = RectF()
 
-        fun handleExternalTouch(event: MotionEvent) {
+        fun handleMouseMotion(action: Int, x: Float, y: Float) {
             val now = SystemClock.uptimeMillis()
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    isTouching = true
-                    curX = event.x
-                    curY = event.y
-                    trail.add(TrailPt(curX, curY, now, true))
-                    if (trail.size > 90) trail.removeAt(0)
-                    invalidate()
-                }
+            val gapBreak = !hasPointer || (now - lastMoveAt > 220L)
+            when (action) {
+                MotionEvent.ACTION_HOVER_ENTER,
+                MotionEvent.ACTION_HOVER_MOVE,
                 MotionEvent.ACTION_MOVE -> {
-                    isTouching = true
-                    curX = event.x
-                    curY = event.y
-                    trail.add(TrailPt(curX, curY, now, false))
+                    hasPointer = true
+                    curX = x
+                    curY = y
+                    lastMoveAt = now
+                    trail.add(TrailPt(x, y, now, gapBreak))
                     if (trail.size > 90) trail.removeAt(0)
                     invalidate()
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    isTouching = false
+                MotionEvent.ACTION_DOWN -> {
+                    hasPointer = true
+                    isClicking = true
+                    curX = x
+                    curY = y
+                    lastMoveAt = now
+                    trail.add(TrailPt(x, y, now, gapBreak))
+                    if (trail.size > 90) trail.removeAt(0)
+                    invalidate()
+                }
+                MotionEvent.ACTION_UP,
+                MotionEvent.ACTION_CANCEL -> {
+                    isClicking = false
+                    curX = x
+                    curY = y
+                    invalidate()
+                }
+                MotionEvent.ACTION_HOVER_EXIT -> {
+                    isClicking = false
                     invalidate()
                 }
             }
@@ -808,7 +812,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             val half = framePaint.strokeWidth * 0.5f
             canvas.drawRect(half, half, width - half, height - half, framePaint)
 
-            val label = "🎯 自分ポインター中（音量↑↓同時押しで解除）"
+            val label = "🖱️ マウスレーザー中（音量↑↓同時押しで解除）"
             val tw = badgeTextPaint.measureText(label)
             val padH = 12f * density
             val pillH = 26f * density
@@ -820,6 +824,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             val textY = badgeRect.centerY() - (badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
             canvas.drawText(label, cx, textY, badgeTextPaint)
 
+            // 少し残像が残るレーザー軌跡
             for (i in 1 until trail.size) {
                 val p0 = trail[i - 1]
                 val p1 = trail[i]
@@ -835,13 +840,17 @@ class LinkerAccessibilityService : AccessibilityService() {
                 canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailCorePaint)
             }
 
-            if (isTouching && curX >= 0f && curY >= 0f) {
-                canvas.drawCircle(curX, curY, 24f * density, haloPaint)
-                canvas.drawCircle(curX, curY, 13f * density, ringPaint)
-                canvas.drawCircle(curX, curY, 5.5f * density, corePaint)
+            // マウスカーソル先端の赤いレーザー光点（クリック時はひと回り強調）
+            if (hasPointer && curX >= 0f && curY >= 0f) {
+                val haloR = (if (isClicking) 32f else 22f) * density
+                val ringR = (if (isClicking) 18f else 12f) * density
+                val coreR = (if (isClicking) 7f else 5f) * density
+                canvas.drawCircle(curX, curY, haloR, haloPaint)
+                canvas.drawCircle(curX, curY, ringR, ringPaint)
+                canvas.drawCircle(curX, curY, coreR, corePaint)
             }
 
-            if (trail.isNotEmpty() || isTouching) {
+            if (trail.isNotEmpty()) {
                 postInvalidateOnAnimation()
             }
         }
