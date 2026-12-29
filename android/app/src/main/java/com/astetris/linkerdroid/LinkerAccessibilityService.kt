@@ -15,6 +15,7 @@ import android.os.Looper
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
@@ -44,6 +45,7 @@ class LinkerAccessibilityService : AccessibilityService() {
         @Volatile var localPointerMode: Boolean = false
         @Volatile var floatingButtonEnabled: Boolean = false
         var onLocalPointerStateChanged: ((Boolean, Boolean) -> Unit)? = null
+        var onLocalPointerUiSync: (() -> Unit)? = null
 
         private const val PREF_PTR = "linkerdroid_local_pointer"
         private const val KEY_FLOATING_ENABLED = "floating_btn_enabled"
@@ -160,15 +162,16 @@ class LinkerAccessibilityService : AccessibilityService() {
         val my = if (event.rawX != 0f || event.rawY != 0f) event.rawY else event.y
         val action = event.actionMasked
 
-        // フローティングボタン上でのマウスクリックでもON/OFF切替できるようにする
+        // フローティングボタン上でのマウスクリックでもON/OFF切替（実スクリーン座標で判定）
         if (action == MotionEvent.ACTION_DOWN) {
             val fv = floatingView
-            val flp = floatingLp
-            if (fv != null && flp != null && fv.width > 0 && fv.height > 0) {
-                val inBtn = mx >= flp.x.toFloat() &&
-                    mx <= (flp.x + fv.width).toFloat() &&
-                    my >= flp.y.toFloat() &&
-                    my <= (flp.y + fv.height).toFloat()
+            if (fv != null && fv.width > 0 && fv.height > 0) {
+                val loc = IntArray(2)
+                fv.getLocationOnScreen(loc)
+                val inBtn = mx >= loc[0].toFloat() &&
+                    mx <= (loc[0] + fv.width).toFloat() &&
+                    my >= loc[1].toFloat() &&
+                    my <= (loc[1] + fv.height).toFloat()
                 if (inBtn) {
                     toggleLocalPointerMode("マウスクリック")
                     return
@@ -456,6 +459,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             floatingView?.invalidate()
             try { onLocalPointerStateChanged?.invoke(ptr, flt) } catch (_: Throwable) {}
             try { WebRtcScreenHost.onHostUiUpdate?.invoke() } catch (_: Throwable) {}
+            try { onLocalPointerUiSync?.invoke() } catch (_: Throwable) {}
         }
     }
 
@@ -566,7 +570,7 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     private fun showLocalPointerOverlay() {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
-        // 表示専用レイヤーのみ（常に FLAG_NOT_TOUCHABLE なので相手操作と100%同時動作）
+        // 表示専用レイヤーのみ（常に FLAG_NOT_TOUCHABLE ＋ 画面端まで拡張して座標ズレを解消）
         if (localVisualView == null) {
             try {
                 val vis = LocalLaserPointerView(this)
@@ -578,7 +582,15 @@ class LinkerAccessibilityService : AccessibilityService() {
                         WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                         WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                     PixelFormat.TRANSLUCENT
-                ).apply { gravity = Gravity.TOP or Gravity.START }
+                ).apply {
+                    gravity = Gravity.TOP or Gravity.START
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        fitInsetsTypes = 0
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 wm.addView(vis, visLp)
                 localVisualView = vis
                 if (floatingButtonEnabled) {
@@ -710,6 +722,7 @@ class LinkerAccessibilityService : AccessibilityService() {
 
     private class LocalLaserPointerView(ctx: Context) : View(ctx) {
         private val trail = ArrayList<TrailPt>(96)
+        private val viewLoc = IntArray(2)
         private var hasPointer = false
         private var isClicking = false
         private var curX = -1f
@@ -762,7 +775,10 @@ class LinkerAccessibilityService : AccessibilityService() {
         }
         private val badgeRect = RectF()
 
-        fun handleMouseMotion(action: Int, x: Float, y: Float) {
+        fun handleMouseMotion(action: Int, rawX: Float, rawY: Float) {
+            getLocationOnScreen(viewLoc)
+            val x = rawX - viewLoc[0].toFloat()
+            val y = rawY - viewLoc[1].toFloat()
             val now = SystemClock.uptimeMillis()
             val gapBreak = !hasPointer || (now - lastMoveAt > 220L)
             when (action) {
@@ -801,6 +817,18 @@ class LinkerAccessibilityService : AccessibilityService() {
             }
         }
 
+        private fun resolveSafeTopOffset(): Float {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val ins = rootWindowInsets?.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout()
+                )
+                if (ins != null && ins.top > 0) {
+                    return ins.top.toFloat() + (8f * density)
+                }
+            }
+            return 44f * density
+        }
+
         override fun onDraw(canvas: Canvas) {
             super.onDraw(canvas)
             val now = SystemClock.uptimeMillis()
@@ -817,7 +845,7 @@ class LinkerAccessibilityService : AccessibilityService() {
             val padH = 12f * density
             val pillH = 26f * density
             val cx = width * 0.5f
-            val topY = 40f * density
+            val topY = resolveSafeTopOffset()
             badgeRect.set(cx - tw * 0.5f - padH, topY, cx + tw * 0.5f + padH, topY + pillH)
             canvas.drawRoundRect(badgeRect, pillH * 0.5f, pillH * 0.5f, badgeBgPaint)
             canvas.drawRoundRect(badgeRect, pillH * 0.5f, pillH * 0.5f, badgeBorderPaint)
@@ -840,7 +868,7 @@ class LinkerAccessibilityService : AccessibilityService() {
                 canvas.drawLine(p0.x, p0.y, p1.x, p1.y, trailCorePaint)
             }
 
-            // マウスカーソル先端の赤いレーザー光点（クリック時はひと回り強調）
+            // マウスカーソル先端にぴったり重なる赤いレーザー光点（クリック時はひと回り強調）
             if (hasPointer && curX >= 0f && curY >= 0f) {
                 val haloR = (if (isClicking) 32f else 22f) * density
                 val ringR = (if (isClicking) 18f else 12f) * density

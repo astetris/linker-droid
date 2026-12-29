@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.11.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.12.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.7.11.apk
+          path: LinkerDroid-v1.7.12.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.11
-          name: LinkerDroid v1.7.11 (Bluetoothマウス残像レーザーポインター・同時操作対応)
-          body: リンカードロイド v1.7.11（Bluetoothマウスの動きを残像付き赤いレーザーポインター化・相手遠隔操作との完全同時操作に対応・フローティングON/OFF維持）
-          files: LinkerDroid-v1.7.11.apk
+          tag_name: v1.7.12
+          name: LinkerDroid v1.7.12 (マウスレーザー座標ズレ修正・UI状態即時同期)
+          body: リンカードロイド v1.7.12（マウスレーザーオーバーレイのステータスバー分の座標ズレを完全修正し、フローティング切替時のアプリ内ボタン表示同期に対応）
+          files: LinkerDroid-v1.7.12.apk
