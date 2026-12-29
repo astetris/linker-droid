@@ -12,8 +12,8 @@ android {
         applicationId = "com.astetris.linkerdroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 32
-        versionName = "1.7.7"
+        versionCode = 33
+        versionName = "1.7.8"
     }
 
     val ksFile = file("linkerdroid.keystore")
