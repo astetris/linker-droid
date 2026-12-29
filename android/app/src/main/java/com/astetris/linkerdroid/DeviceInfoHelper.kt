@@ -93,7 +93,7 @@ object DeviceInfoHelper {
             if (!raw.isNullOrBlank() && raw != "<unknown ssid>") ssid = raw
         } catch (_: Exception) {}
 
-        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.9" } catch (_: Exception) { "1.7.9" }
+        val verName = try { context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.7.10" } catch (_: Exception) { "1.7.10" }
         val postNotifOk = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || hasPerm(context, Manifest.permission.POST_NOTIFICATIONS)
         val dndOk = try { (context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).isNotificationPolicyAccessGranted } catch (_: Exception) { false }
 
