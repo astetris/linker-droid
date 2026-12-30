@@ -201,29 +201,35 @@ class LinkerService : Service() {
 
         val remoteAllowed = WebRtcScreenHost.hostAllowRemoteControl
         val bgmOn = WebRtcScreenHost.hostBgmEnabled
-        val passOn = AccessSecurityManager.isAccessPassEnabled(this)
         val privOn = WebRtcScreenHost.privacyMode
+        val capturing = WebRtcScreenHost.isCapturing
         val localPtrOn = LinkerAccessibilityService.localPointerMode
 
         val remoteBtnLabel = if (remoteAllowed) "👀 見る専へ" else "👆 操作許可"
         val remotePi = serviceActionIntent(31, ACTION_TOGGLE_REMOTE)
-        val passBtnLabel = if (passOn) "🔓 パスOFF" else "🔒 パスON"
-        val passPi = serviceActionIntent(33, ACTION_TOGGLE_PASS)
         val privBtnLabel = if (privOn) "👁️ 画面表示" else "🙈 画面隠す"
         val privPi = serviceActionIntent(34, ACTION_TOGGLE_PRIVACY)
+        val startScreenPi = PendingIntent.getActivity(
+            this,
+            23,
+            Intent(this, ScreenShareRequestActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         val stopScreenPi = serviceActionIntent(22, ACTION_STOP_SCREEN)
 
-        val localPtrTag = if (localPtrOn) "🎯自分ポインター | " else ""
+        val localPtrTag = if (localPtrOn) "🖱️マウスレーザー | " else ""
         val privTag = if (privOn) "🙈隠し中 | " else ""
-        val stateLine = "$localPtrTag$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | BGM:${if (bgmOn) "ON" else "OFF"} | パス:${if (passOn) "ON" else "OFF"}"
+        val stateLine = "$localPtrTag$privTag${if (remoteAllowed) "操作:許可" else "👀見る専"} | 共有:${if (capturing) "ON" else "OFF"} | BGM:${if (bgmOn) "ON" else "OFF"}"
 
         fun applyActions(b: NotificationCompat.Builder): NotificationCompat.Builder {
             b.addAction(0, remoteBtnLabel, remotePi)
             b.addAction(0, privBtnLabel, privPi)
-            if (WebRtcScreenHost.isCapturing) {
+            if (capturing) {
                 b.addAction(0, "⏹ 共有OFF", stopScreenPi)
             } else {
-                b.addAction(0, passBtnLabel, passPi)
+                b.addAction(0, "🖥️ 共有ON", startScreenPi)
             }
             return b
         }
@@ -258,7 +264,7 @@ class LinkerService : Service() {
         }
 
         val ip = DeviceInfoHelper.getLocalIpAddress()
-        val title = if (WebRtcScreenHost.isCapturing) {
+        val title = if (capturing) {
             if (privOn) "🙈 プライバシー隠し中（画面共有）" else "🖥️ リンカードロイド 画面共有中"
         } else "リンカードロイド 稼働中"
         val lanStr = if (ip.isNotEmpty()) "LAN: $ip:$PORT" else "オンライン待機中"
