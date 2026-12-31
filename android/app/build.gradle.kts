@@ -12,7 +12,7 @@ android {
         applicationId = "com.astetris.linkerdroid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 42
+        versionCode = 43
         versionName = "1.8.0"
     }
 
