@@ -41,18 +41,18 @@ jobs:
         run: gradle assembleDebug --no-daemon
 
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.15.apk
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk LinkerDroid-v1.7.16.apk
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
           name: LinkerDroid-APK
-          path: LinkerDroid-v1.7.15.apk
+          path: LinkerDroid-v1.7.16.apk
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.7.15
-          name: LinkerDroid v1.7.15 (通知から画面共有ON/OFF切替・3ボタン統一)
-          body: リンカードロイド v1.7.15（常駐通知からパスワード表示を外し、相手操作ON/OFF・画面隠す・画面共有ON/OFFの3ボタンに統一）
-          files: LinkerDroid-v1.7.15.apk
+          tag_name: v1.7.16
+          name: LinkerDroid v1.7.16 (詳細端末名自動取得・スマホ/タブレット/PCあだ名管理)
+          body: リンカードロイド v1.7.16（スマホ・タブレット・PCの詳細な端末名自動取得と、全端末へのあだ名設定・リアルタイム同期に対応［Android/Web］）
+          files: LinkerDroid-v1.7.16.apk

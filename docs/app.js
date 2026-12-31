@@ -36,10 +36,10 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("caches" in window) {
-  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.15") caches.delete(k); })).catch(() => {});
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.16") caches.delete(k); })).catch(() => {});
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.7.15").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.7.16").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
 }
 
 let toastTimer;
@@ -63,44 +63,164 @@ if (!webSessionId) {
 }
 let detectedModelInfo = { model: "Web Browser", os: "Unknown OS" };
 
+function getDeviceTypeIcon(deviceType, platform) {
+  if (deviceType === "tablet") return "📲";
+  if (deviceType === "pc") return "💻";
+  if (deviceType === "phone") return "📱";
+  return platform === "android" ? "📱" : "💻";
+}
+
+function getDeviceTypeLabel(deviceType) {
+  if (deviceType === "tablet") return "タブレット";
+  if (deviceType === "pc") return "PC";
+  return "スマホ";
+}
+
 async function detectDetailedDevice() {
   const ua = navigator.userAgent || "";
   let browser = "Browser";
-  if (/Edg\//i.test(ua)) browser = "Edge";
-  else if (/Chrome\//i.test(ua) && !/Edg/i.test(ua)) browser = "Chrome";
-  else if (/Safari\//i.test(ua) && !/Chrome/i.test(ua)) browser = "Safari";
-  else if (/Firefox\//i.test(ua)) browser = "Firefox";
+  if (/Edg\//i.test(ua) || /EdgA\//i.test(ua) || /EdgiOS\//i.test(ua)) browser = "Edge";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = "Opera";
+  else if (/Vivaldi/i.test(ua)) browser = "Vivaldi";
+  else if (/SamsungBrowser/i.test(ua)) browser = "Samsung Browser";
+  else if (/Firefox\//i.test(ua) || /FxiOS\//i.test(ua)) browser = "Firefox";
+  else if (/Chrome\//i.test(ua) || /CriOS\//i.test(ua)) browser = (navigator.brave ? "Brave" : "Chrome");
+  else if (/Safari\//i.test(ua)) browser = "Safari";
+
+  const touchPts = navigator.maxTouchPoints || 0;
+  const minDim = Math.min(window.screen?.width || 0, window.screen?.height || 0);
+  const maxDim = Math.max(window.screen?.width || 0, window.screen?.height || 0);
 
   let os = "Unknown OS";
-  let model = browser;
-  if (/iPhone/i.test(ua)) { os = "iOS"; model = `iPhone (${browser})`; }
-  else if (/iPad/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)) { os = "iPadOS"; model = `iPad (${browser})`; }
-  else if (/Android/i.test(ua)) {
-    const mVer = ua.match(/Android\s([\d.]+)/i);
-    os = mVer ? `Android ${mVer[1]}` : "Android";
-    const mMod = ua.match(/Android[^;]*;\s*([^;)]+?)\s*(?:Build\/|\))/i);
-    model = (mMod && mMod[1] && mMod[1] !== "K") ? `${mMod[1]} (${browser})` : `Android (${browser})`;
-  } else if (/Windows/i.test(ua)) { os = "Windows"; model = `Windows PC (${browser})`; }
-  else if (/Macintosh/i.test(ua)) { os = "macOS"; model = `Mac (${browser})`; }
-  else if (/Linux/i.test(ua)) { os = "Linux"; model = `Linux (${browser})`; }
+  let deviceType = "pc";
+  let rawModel = "";
 
+  const isIpadDesktopUa = /Macintosh/i.test(ua) && touchPts > 1;
+  if (/iPad/i.test(ua) || isIpadDesktopUa) {
+    deviceType = "tablet";
+    const m = ua.match(/OS (\d+[_\.]\d+)/i);
+    os = m ? `iPadOS ${m[1].replace("_", ".")}` : "iPadOS";
+    rawModel = "Apple iPad";
+  } else if (/iPhone/i.test(ua)) {
+    deviceType = "phone";
+    const m = ua.match(/iPhone OS (\d+[_\.]\d+)/i);
+    os = m ? `iOS ${m[1].replace("_", ".")}` : "iOS";
+    rawModel = "Apple iPhone";
+  } else if (/Android/i.test(ua)) {
+    const isMobileUa = /Mobile/i.test(ua);
+    deviceType = (!isMobileUa || minDim >= 600) ? "tablet" : "phone";
+    const vMatch = ua.match(/Android\s+([0-9\.]+)/i);
+    os = vMatch ? `Android ${vMatch[1]}` : "Android";
+    const mMatch = ua.match(/Android [^;]+;\s*([^;\)]+?)(?:\s+Build\/|;|\))/i);
+    if (mMatch && mMatch[1] && mMatch[1].trim() !== "K" && !/^Linux/i.test(mMatch[1].trim())) {
+      rawModel = mMatch[1].trim();
+    } else {
+      rawModel = deviceType === "tablet" ? "Android タブレット" : "Android スマホ";
+    }
+  } else if (/CrOS/i.test(ua)) {
+    deviceType = (touchPts > 0 && minDim >= 600 && maxDim <= 1400) ? "tablet" : "pc";
+    os = "ChromeOS";
+    rawModel = "Chromebook";
+  } else if (/Windows NT/i.test(ua)) {
+    deviceType = "pc";
+    os = /Windows NT 10\.0/i.test(ua) ? "Windows 10/11" : "Windows";
+    rawModel = "Windows PC";
+  } else if (/Macintosh|Mac OS X/i.test(ua)) {
+    deviceType = "pc";
+    const m = ua.match(/Mac OS X (\d+[_\.]\d+)/i);
+    os = m ? `macOS ${m[1].replace("_", ".")}` : "macOS";
+    rawModel = "Mac";
+  } else if (/Linux/i.test(ua)) {
+    deviceType = "pc";
+    os = "Linux";
+    rawModel = "Linux PC";
+  } else {
+    rawModel = "Web端末";
+  }
+
+  let archTag = "";
   try {
     if (navigator.userAgentData?.getHighEntropyValues) {
-      const h = await navigator.userAgentData.getHighEntropyValues(["model", "platform", "platformVersion"]);
-      if (h.model) model = `${h.model} (${browser})`;
-      if (h.platform) os = h.platformVersion ? `${h.platform} ${h.platformVersion.split(".")[0]}` : h.platform;
+      const h = await navigator.userAgentData.getHighEntropyValues([
+        "model", "platform", "platformVersion", "architecture", "bitness", "formFactors"
+      ]);
+      const ff = Array.isArray(h.formFactors) ? h.formFactors.map((x) => String(x).toLowerCase()) : [];
+      if (ff.includes("tablet")) deviceType = "tablet";
+      else if (ff.includes("mobile")) deviceType = "phone";
+      else if (ff.includes("desktop")) deviceType = "pc";
+
+      if (h.model && h.model.trim()) {
+        rawModel = h.model.trim();
+      }
+      if (h.platform) {
+        const pv = (h.platformVersion || "").trim();
+        const major = parseInt(pv.split(".")[0] || "0", 10);
+        if (h.platform === "Windows") {
+          os = major >= 13 ? "Windows 11" : (major >= 1 ? "Windows 10" : "Windows");
+          if (rawModel === "Windows PC") rawModel = `${os} PC`;
+        } else if (h.platform === "macOS") {
+          os = pv ? `macOS ${pv.split(".").slice(0, 2).join(".")}` : "macOS";
+        } else if (h.platform === "Android") {
+          os = pv ? `Android ${pv.split(".")[0]}` : os;
+        } else {
+          os = pv ? `${h.platform} ${pv.split(".")[0]}` : h.platform;
+        }
+      }
+      if (deviceType === "pc" && h.architecture) {
+        const arch = String(h.architecture).toLowerCase();
+        const bits = h.bitness ? String(h.bitness) : "";
+        if (arch.includes("arm")) archTag = bits ? `ARM${bits}` : "ARM";
+        else if (arch.includes("x86")) archTag = bits === "64" ? "x64" : "x86";
+      }
     }
   } catch {}
-  detectedModelInfo = { model, os };
+
+  const detailedName = archTag ? `${rawModel} [${archTag}] (${browser})` : `${rawModel} (${browser})`;
+  const typeLabel = getDeviceTypeLabel(deviceType);
+  const typeIcon = getDeviceTypeIcon(deviceType, "web");
+  detectedModelInfo = {
+    model: detailedName,
+    detailedName,
+    os,
+    deviceType,
+    deviceTypeLabel: typeLabel,
+    browser
+  };
   if ($("webDetectedDeviceInfo")) {
-    $("webDetectedDeviceInfo").textContent = `自動判定: ${model} / ${os}`;
+    const resStr = (window.screen?.width && window.screen?.height) ? ` ・ ${window.screen.width}×${window.screen.height}` : "";
+    $("webDetectedDeviceInfo").textContent = `${typeIcon} 自動判定（${typeLabel}）：${detailedName} / ${os}${resStr}`;
   }
 }
 detectDetailedDevice();
 
+function getMySavedNickname() {
+  return (localStorage.getItem("ld_web_nickname") || "").trim();
+}
+
+function getMyNicknameUpdatedAt() {
+  return parseInt(localStorage.getItem("ld_web_nickname_ts") || "0", 10) || 0;
+}
+
+function setMyLocalNickname(nick, ts = Date.now()) {
+  const cleaned = (nick || "").trim();
+  localStorage.setItem("ld_web_nickname", cleaned);
+  localStorage.setItem("ld_web_nickname_ts", String(ts));
+  if ($("webNicknameInput") && document.activeElement !== $("webNicknameInput")) {
+    $("webNicknameInput").value = cleaned;
+  }
+}
+
+function getMyDisplayName() {
+  const nick = getMySavedNickname();
+  const detailed = detectedModelInfo.detailedName || detectedModelInfo.model;
+  if (nick && nick.toLowerCase() !== detailed.toLowerCase()) {
+    return `${nick} (${detailed})`;
+  }
+  return detailed;
+}
+
 function getMyViewerName() {
-  const nick = (localStorage.getItem("ld_web_nickname") || "").trim();
-  return nick || detectedModelInfo.model;
+  return getMySavedNickname() || detectedModelInfo.detailedName || detectedModelInfo.model;
 }
 
 async function sha256Hex(str) {
@@ -132,7 +252,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.7.15";
+let sharedLatestVersion = "1.7.16";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
@@ -145,7 +265,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.7.15", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.7.16", adminPassHash: "" };
 let adminModeOn = (localStorage.getItem("ld_admin_mode_on") === "1");
 let volLockUntil = 0;
 
@@ -530,21 +650,66 @@ if (!inviteCodeParam) {
 function publishWebSession(online = true) {
   if (!currentUser) return;
   const activeDev = getActiveDevice();
+  const detailed = detectedModelInfo.detailedName || detectedModelInfo.model;
   setDoc(doc(db, "users", currentUser.uid, "sessions", webSessionId), {
-    displayName: getMyViewerName(),
-    model: detectedModelInfo.model,
+    displayName: getMyDisplayName(),
+    nickname: getMySavedNickname(),
+    detailedName: detailed,
+    model: detailed,
+    deviceType: detectedModelInfo.deviceType || "pc",
     platform: "web",
     os: detectedModelInfo.os,
+    nicknameUpdatedAt: getMyNicknameUpdatedAt(),
     online,
     activeTarget: activeDev ? (activeDev.name || activeDev.model || "") : "",
     lastSeen: serverTimestamp()
   }, { merge: true }).catch(() => {});
 }
 
+async function renameTargetNickname({ sessionId = "", deviceId = "", currentNickname = "", detailedName = "" }) {
+  if (!currentUser) return;
+  const baseDetail = (detailedName || "端末").trim();
+  const ans = prompt(`「${baseDetail}」のあだ名を入力してください
+（空欄でOKを押すとあだ名を解除します）`, currentNickname || "");
+  if (ans === null) return;
+  const newNick = ans.trim();
+  const now = Date.now();
+  const newDisp = (newNick && newNick.toLowerCase() !== baseDetail.toLowerCase()) ? `${newNick} (${baseDetail})` : baseDetail;
+
+  if (sessionId === webSessionId) {
+    setMyLocalNickname(newNick, now);
+  }
+  const tasks = [];
+  if (sessionId) {
+    tasks.push(setDoc(doc(db, "users", currentUser.uid, "sessions", sessionId), {
+      nickname: newNick,
+      displayName: newDisp,
+      detailedName: baseDetail,
+      nicknameUpdatedAt: now
+    }, { merge: true }));
+  }
+  const resolvedDevId = deviceId || (sessionId.startsWith("and_") ? sessionId.slice(4) : "");
+  if (resolvedDevId) {
+    tasks.push(setDoc(doc(db, "users", currentUser.uid, "devices", resolvedDevId), {
+      nickname: newNick,
+      name: newDisp,
+      detailedName: baseDetail,
+      nicknameUpdatedAt: now
+    }, { merge: true }));
+  }
+  try {
+    await Promise.all(tasks);
+    showToast(newNick ? `🏷️ あだ名を「${newNick}」に保存しました` : `🏷️ あだ名を解除しました（${baseDetail}）`);
+  } catch (e) {
+    showToast("❌ あだ名保存失敗: " + e.message);
+  }
+}
+
 $("webNicknameSaveBtn").onclick = () => {
-  localStorage.setItem("ld_web_nickname", $("webNicknameInput").value.trim());
+  const nick = $("webNicknameInput").value.trim();
+  setMyLocalNickname(nick, Date.now());
   publishWebSession(true);
-  showToast(`🏷️ 表示名を「${getMyViewerName()}」に保存しました`);
+  showToast(nick ? `🏷️ あだ名を「${nick}」に保存しました` : `🏷️ あだ名を解除しました（${detectedModelInfo.detailedName || detectedModelInfo.model}）`);
 };
 
 function clearAllUnsubs() {
@@ -628,7 +793,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.15"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.16"}`;
   }
 }
 
@@ -652,18 +817,38 @@ function renderDeviceGate() {
   devices.forEach((d) => {
     const card = document.createElement("div");
     card.className = "device-card";
+    const typeIcon = getDeviceTypeIcon(d.deviceType, "android");
+    const detailed = d.detailedName || d.model || d.name || d.id;
+    const savedNick = (d.nickname && d.nickname !== d.model && d.nickname !== detailed) ? d.nickname : "";
+    const titleText = savedNick || d.name || detailed;
+    const subDetailLine = `<div class="muted" style="font-size:0.75rem;margin-top:3px">${typeIcon} ${escapeHtml(detailed)}${d.androidVersion ? ` ・ Android ${escapeHtml(d.androidVersion)}` : ""}</div>`;
     const lockBadge = d.accessPassEnabled ? `<span class="badge" style="color:var(--warn)">🔒 パスワード保護</span>` : `<span class="badge">🔓 パスなし</span>`;
     const shareBadge = d.screenSharing ? `<span class="badge" style="color:var(--success)">🖥️ 共有ON</span>` : "";
     const viewBadge = d.isBeingViewed ? `<span class="badge" style="color:var(--danger)">🔴 ${d.activeViewerCount > 1 ? d.activeViewerCount + "人閲覧中" : "アクセス中"}</span>` : "";
     const appLine = d.currentAppName ? `<div class="muted" style="font-size:0.76rem;margin-top:4px">📱 表示中: ${escapeHtml(d.currentAppName)}</div>` : "";
-    const adminDelBtn = adminModeOn ? `<div class="row mt" style="justify-content:flex-end"><button class="sm danger del-gate-dev">🗑️ 端末削除</button></div>` : "";
+    const delBtnHtml = adminModeOn ? `<button class="sm danger del-gate-dev">🗑️ 削除</button>` : "";
     card.innerHTML = `
-      <div style="font-weight:800;font-size:1rem"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(d.name || d.model)}</div>
+      <div class="row" style="justify-content:space-between;align-items:flex-start">
+        <div style="font-weight:800;font-size:1rem"><span class="dot ${isOnline(d) ? "online" : ""}"></span>${escapeHtml(titleText)}</div>
+        <button class="sm rename-gate-dev" title="あだ名を変更">✏️ あだ名</button>
+      </div>
+      ${subDetailLine}
       <div class="muted mt">🔋 ${d.battery ?? "--"}% ・ v${escapeHtml(d.appVersion || "1.0")} ・ ${isOnline(d) ? "オンライン" : "オフライン"}</div>
       ${appLine}
-      <div class="row mt">${lockBadge}${shareBadge}${viewBadge}</div>
-      ${adminDelBtn}
+      <div class="row mt" style="justify-content:space-between"><div class="row">${lockBadge}${shareBadge}${viewBadge}</div>${delBtnHtml}</div>
     `;
+    const renBtn = card.querySelector(".rename-gate-dev");
+    if (renBtn) {
+      renBtn.onclick = (ev) => {
+        ev.stopPropagation();
+        renameTargetNickname({
+          sessionId: "and_" + d.id,
+          deviceId: d.id,
+          currentNickname: savedNick,
+          detailedName: detailed
+        });
+      };
+    }
     const delBtn = card.querySelector(".del-gate-dev");
     if (delBtn) {
       delBtn.onclick = (ev) => {
@@ -684,13 +869,33 @@ function renderSessionsLists() {
     allSessions.forEach((s) => {
       const on = isSessionOnline(s);
       const isMe = (s.id === webSessionId);
-      const kind = s.platform === "android" ? "📱アプリ" : "🌐Web";
+      const typeIcon = getDeviceTypeIcon(s.deviceType, s.platform);
+      const kind = s.platform === "android" ? `${typeIcon}アプリ` : `${typeIcon}Web`;
+      const detailed = s.detailedName || s.model || s.displayName || s.id;
+      const savedNick = (s.nickname || "").trim();
+      const titleName = savedNick || s.displayName || detailed;
       const time = s.lastSeen?.toDate ? s.lastSeen.toDate().toLocaleString("ja-JP", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) : "--";
       const tgt = s.activeTarget ? ` → ${escapeHtml(s.activeTarget)}` : "";
+      const detailSub = [
+        (savedNick || titleName !== detailed) ? detailed : "",
+        s.os || "",
+        time
+      ].filter(Boolean).map(escapeHtml).join(" ・ ");
       const div = document.createElement("div");
       div.className = "item";
       div.style.padding = "8px 10px";
-      div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${on ? "🟢" : "⚪"} ${kind} ${escapeHtml(s.displayName || s.model)}${isMe ? " (自分)" : ""}</strong><div class="muted" style="font-size:0.74rem">${escapeHtml(s.os || s.model)} ・ ${time}${tgt}</div></div>${withKick && !isMe ? `<div class="row"><button class="sm danger kick-sess-btn">🚪 強制ログアウト</button><button class="sm del-sess-btn" style="background:#b91c1c;color:#fff;border:none">🗑️ 削除</button></div>` : ""}</div>`;
+      const adminBtns = (withKick && !isMe)
+        ? `<button class="sm danger kick-sess-btn">🚪 強制ログアウト</button><button class="sm del-sess-btn" style="background:#b91c1c;color:#fff;border:none">🗑️ 削除</button>`
+        : "";
+      div.innerHTML = `<div class="row" style="justify-content:space-between"><div><strong>${on ? "🟢" : "⚪"} ${kind} ${escapeHtml(titleName)}${isMe ? " (自分)" : ""}</strong><div class="muted" style="font-size:0.74rem">${detailSub}${tgt}</div></div><div class="row"><button class="sm rename-sess-btn">✏️ あだ名</button>${adminBtns}</div></div>`;
+      div.querySelector(".rename-sess-btn").onclick = () => {
+        renameTargetNickname({
+          sessionId: s.id,
+          deviceId: s.id.startsWith("and_") ? s.id.slice(4) : "",
+          currentNickname: savedNick,
+          detailedName: detailed
+        });
+      };
       if (withKick && !isMe) {
         div.querySelector(".kick-sess-btn").onclick = async () => {
           if (!confirm(`「${s.displayName || s.model}」を強制ログアウトさせますか？`)) return;
@@ -985,7 +1190,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   if (document.activeElement !== $("adminNoticeInput")) $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.15";
+  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.16";
   renderAdminDevices();
 }
 
@@ -1079,7 +1284,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser || !adminModeOn) return showToast("管理者モードをONにしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.7.15";
+    const verVal = $("adminVersionInput").value.trim() || "1.7.16";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) { secPayload.adminPassHash = await hashAdminPass(np); sharedAdminPassHash = secPayload.adminPassHash; }
@@ -1159,6 +1364,9 @@ function subscribeBase(uid) {
   unsubs.push(onSnapshot(collection(db, "users", uid, "sessions"), (snap) => {
     allSessions = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
     const mine = allSessions.find((s) => s.id === webSessionId);
+    if (mine && typeof mine.nicknameUpdatedAt === "number" && mine.nicknameUpdatedAt > getMyNicknameUpdatedAt()) {
+      setMyLocalNickname(mine.nickname || "", mine.nicknameUpdatedAt);
+    }
     if (mine && mine.forceLogout === true) {
       setDoc(doc(db, "users", uid, "sessions", webSessionId), { forceLogout: false, online: false }, { merge: true }).catch(() => {});
       showToast("🛡️ 管理者からログアウトされました");
@@ -1187,7 +1395,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.7.15";
+      sharedLatestVersion = s.latestVersion || "1.7.16";
     } else { sharedAccessPassHash = ""; sharedAdminPassHash = ""; }
     const bannerTxt = sharedNotice || systemConfigCache.notice || "";
     $("announceBanner").classList.toggle("hidden", !bannerTxt);

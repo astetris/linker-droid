@@ -446,6 +446,11 @@ class LinkerService : Service() {
                 val now = System.currentTimeMillis()
                 val activeNow = mutableSetOf<String>()
                 for (doc in snaps.documents) {
+                    if (doc.id == mySessId) {
+                        val rTs = doc.getLong("nicknameUpdatedAt") ?: 0L
+                        val rNick = doc.getString("nickname") ?: ""
+                        DeviceInfoHelper.applyRemoteNicknameIfNewer(this, rNick, rTs)
+                    }
                     if (doc.id == mySessId && doc.getBoolean("forceLogout") == true) {
                         val deletedByAdmin = (doc.getBoolean("deletedDevice") == true)
                         if (deletedByAdmin) {
@@ -585,13 +590,19 @@ class LinkerService : Service() {
                     data["lastSeen"] = FieldValue.serverTimestamp()
                     db.collection("users").document(uid).collection("devices").document(deviceId).set(data, SetOptions.merge())
 
-                    val nick = DeviceInfoHelper.getDeviceNickname(this@LinkerService)
+                    val savedNick = DeviceInfoHelper.getSavedNickname(this@LinkerService)
+                    val detailed = DeviceInfoHelper.getDetailedDeviceName(this@LinkerService)
+                    val dispName = DeviceInfoHelper.getDisplayName(this@LinkerService)
                     db.collection("users").document(uid).collection("sessions").document(sessId).set(
                         mapOf(
-                            "displayName" to nick,
-                            "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+                            "displayName" to dispName,
+                            "nickname" to savedNick,
+                            "detailedName" to detailed,
+                            "model" to detailed,
+                            "deviceType" to DeviceInfoHelper.getDeviceType(this@LinkerService),
                             "platform" to "android",
-                            "os" to "Android ${Build.VERSION.RELEASE}",
+                            "os" to DeviceInfoHelper.getDetailedOsLabel(),
+                            "nicknameUpdatedAt" to DeviceInfoHelper.getNicknameUpdatedAt(this@LinkerService),
                             "online" to true,
                             "activeTarget" to "",
                             "lastSeen" to FieldValue.serverTimestamp()

@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.7.15 自分ポインター・招待リンク名・管理者端末削除"
+            android:text="LinkerDroid v1.7.16 自分ポインター・招待リンク名・管理者端末削除"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -179,9 +179,10 @@
 
                 <!-- 端末ニックネーム＆ログイン中端末一覧カード（管理者モードON時は強制ログアウトボタンも表示） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
-                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🏷️ この端末の表示名 ＆ ログイン中端末一覧" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🏷️ 端末詳細・あだ名 ＆ ログイン中端末一覧" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/txtMyDetailedDevice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="詳細端末名を取得中..." android:textColor="#94A3B8" android:textSize="11sp" />
                     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
-                        <EditText android:id="@+id/editDeviceNickname" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="表示名（例: メインPixel / サブ機）" android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
+                        <EditText android:id="@+id/editDeviceNickname" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="あだ名（任意・空欄で詳細端末名のみ）" android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
                         <Button android:id="@+id/btnSaveNickname" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:text="保存" android:textColor="#06101F" />
                     </LinearLayout>
                     <TextView android:id="@+id/txtLoggedInSessions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="ログイン中端末を読み込み中..." android:textColor="#CBD5E1" android:textSize="12sp" />

@@ -81,7 +81,11 @@ class MainActivity : AppCompatActivity() {
         val accessPassEnabled: Boolean, val accessPassHash: String,
         val isBeingViewed: Boolean, val activeViewerCount: Int,
         val activeViewerName: String, val activeSessionMode: String,
-        val appVersion: String
+        val appVersion: String,
+        val nickname: String = "",
+        val detailedName: String = "",
+        val deviceType: String = "phone",
+        val androidVersion: String = ""
     )
 
     data class InviteRecord(
@@ -104,7 +108,10 @@ class MainActivity : AppCompatActivity() {
         val platform: String,
         val os: String,
         val online: Boolean,
-        val lastSeenMs: Long
+        val lastSeenMs: Long,
+        val nickname: String = "",
+        val detailedName: String = "",
+        val deviceType: String = ""
     )
 
     private val auth by lazy { FirebaseAuth.getInstance() }
@@ -129,6 +136,7 @@ class MainActivity : AppCompatActivity() {
     // ホスト側UI
     private lateinit var hostActiveViewersCard: LinearLayout
     private lateinit var hostActiveViewersContainer: LinearLayout
+    private lateinit var txtMyDetailedDevice: TextView
     private lateinit var editDeviceNickname: EditText
     private lateinit var txtLoggedInSessions: TextView
     private lateinit var adminSessionsContainer: LinearLayout
@@ -203,7 +211,7 @@ class MainActivity : AppCompatActivity() {
     private var activeSecureDialogCount = 0
 
     private var currentAdminNotice: String = ""
-    private var currentAdminVer: String = "1.7.15"
+    private var currentAdminVer: String = "1.7.16"
 
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
@@ -278,6 +286,7 @@ class MainActivity : AppCompatActivity() {
 
         hostActiveViewersCard = findViewById(R.id.hostActiveViewersCard)
         hostActiveViewersContainer = findViewById(R.id.hostActiveViewersContainer)
+        txtMyDetailedDevice = findViewById(R.id.txtMyDetailedDevice)
         editDeviceNickname = findViewById(R.id.editDeviceNickname)
         txtLoggedInSessions = findViewById(R.id.txtLoggedInSessions)
         adminSessionsContainer = findViewById(R.id.adminSessionsContainer)
@@ -352,12 +361,31 @@ class MainActivity : AppCompatActivity() {
             toast("すべての接続を終了しました")
         }
 
-        editDeviceNickname.setText(DeviceInfoHelper.getDeviceNickname(this))
+        refreshMyDeviceDetailUi()
         findViewById<Button>(R.id.btnSaveNickname).setOnClickListener {
-            DeviceInfoHelper.setDeviceNickname(this, editDeviceNickname.text.toString().trim())
+            val rawNick = editDeviceNickname.text.toString().trim()
+            val now = System.currentTimeMillis()
+            DeviceInfoHelper.setDeviceNickname(this, rawNick, now)
+            refreshMyDeviceDetailUi()
+            val uid = auth.currentUser?.uid
+            val myId = DeviceInfoHelper.getDeviceId(this)
+            val detailed = DeviceInfoHelper.getDetailedDeviceName(this)
+            val disp = DeviceInfoHelper.getDisplayName(this)
+            if (uid != null) {
+                db.collection("users").document(uid).collection("devices").document(myId).set(
+                    mapOf(
+                        "name" to disp,
+                        "nickname" to rawNick,
+                        "detailedName" to detailed,
+                        "deviceType" to DeviceInfoHelper.getDeviceType(this),
+                        "nicknameUpdatedAt" to now
+                    ),
+                    SetOptions.merge()
+                )
+            }
             publishMySessionPresence()
             refreshServiceStatus()
-            toast("🏷️ 表示名を保存しました (${DeviceInfoHelper.getDeviceNickname(this)})")
+            toast(if (rawNick.isNotEmpty()) "🏷️ あだ名を保存しました：$disp" else "🏷️ あだ名を解除しました：$detailed")
         }
 
         btnInvPermView.setOnClickListener { invAllowControl = false; refreshInviteBuilderUi() }
@@ -666,7 +694,7 @@ class MainActivity : AppCompatActivity() {
             toast("🔒 管理者モードをOFFにしました")
         } else {
             editAdminNotice.setText(currentAdminNotice)
-            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.15" })
+            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.16" })
             toast("🛡️ 管理者モードをONにしました（OFFにするまで継続）")
         }
         applyAdminModeUi()
@@ -698,7 +726,7 @@ class MainActivity : AppCompatActivity() {
                 val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
                 if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
                 currentAdminNotice = snap.getString("notice") ?: ""
-                currentAdminVer = snap.getString("latestVersion") ?: "1.7.15"
+                currentAdminVer = snap.getString("latestVersion") ?: "1.7.16"
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 showAdminAuthPrompt(expectedHash)
             }
@@ -743,7 +771,7 @@ class MainActivity : AppCompatActivity() {
         val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
         if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
         val noticeVal = editAdminNotice.text.toString().trim()
-        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.15" }
+        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.16" }
         val secMap = mutableMapOf<String, Any>(
             "notice" to noticeVal,
             "latestVersion" to verVal,
@@ -774,62 +802,181 @@ class MainActivity : AppCompatActivity() {
             .addOnFailureListener { e -> toast("❌ 保存失敗: ${e.message}") }
     }
 
+    private fun refreshMyDeviceDetailUi(forceInputSync: Boolean = true) {
+        val devType = DeviceInfoHelper.getDeviceType(this)
+        val icon = DeviceInfoHelper.getDeviceTypeIcon(devType, "android")
+        val typeLabel = DeviceInfoHelper.getDeviceTypeLabel(devType)
+        val detailed = DeviceInfoHelper.getDetailedDeviceName(this)
+        val osLabel = DeviceInfoHelper.getDetailedOsLabel()
+        val savedNick = DeviceInfoHelper.getSavedNickname(this)
+        val nickTag = if (savedNick.isNotEmpty()) " ｜ あだ名：$savedNick" else " ｜ あだ名：未設定"
+        txtMyDetailedDevice.text = "$icon $typeLabel：$detailed
+OS：$osLabel$nickTag"
+        if (forceInputSync && !editDeviceNickname.hasFocus()) {
+            editDeviceNickname.setText(savedNick)
+        }
+    }
+
+    private fun promptRenameSession(s: LoggedSession) {
+        val uid = auth.currentUser?.uid ?: return
+        val detailed = s.detailedName.ifBlank { s.model.ifBlank { s.displayName } }
+        val input = EditText(this).apply {
+            hint = "あだ名を入力（空欄で詳細端末名に戻す）"
+            setText(s.nickname)
+            setSelection(text.length)
+            setSingleLine(true)
+        }
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(48, 24, 48, 8)
+            addView(TextView(this@MainActivity).apply {
+                text = "詳細端末名：$detailed
+OS：${s.os.ifBlank { "-" }}"
+                textSize = 12f
+                setTextColor(Color.parseColor("#64748B"))
+                setPadding(0, 0, 0, 16)
+            })
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("✏️ 端末にあだ名を付ける")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                val newNick = input.text.toString().trim()
+                val now = System.currentTimeMillis()
+                val newDisp = if (newNick.isNotEmpty() && !newNick.equals(detailed, ignoreCase = true)) {
+                    "$newNick ($detailed)"
+                } else {
+                    detailed
+                }
+                val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+                if (s.id == mySessId) {
+                    DeviceInfoHelper.setDeviceNickname(this, newNick, now)
+                    refreshMyDeviceDetailUi(forceInputSync = true)
+                }
+                db.collection("users").document(uid).collection("sessions").document(s.id).set(
+                    mapOf(
+                        "nickname" to newNick,
+                        "displayName" to newDisp,
+                        "detailedName" to detailed,
+                        "nicknameUpdatedAt" to now
+                    ),
+                    SetOptions.merge()
+                )
+                if (s.id.startsWith("and_")) {
+                    val devId = s.id.removePrefix("and_")
+                    db.collection("users").document(uid).collection("devices").document(devId).set(
+                        mapOf(
+                            "nickname" to newNick,
+                            "name" to newDisp,
+                            "detailedName" to detailed,
+                            "nicknameUpdatedAt" to now
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                toast(if (newNick.isNotEmpty()) "🏷️ あだ名を「$newNick」に設定しました" else "🏷️ あだ名を解除しました")
+            }
+            .setNeutralButton("あだ名解除") { _, _ ->
+                val now = System.currentTimeMillis()
+                val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+                if (s.id == mySessId) {
+                    DeviceInfoHelper.setDeviceNickname(this, "", now)
+                    refreshMyDeviceDetailUi(forceInputSync = true)
+                }
+                db.collection("users").document(uid).collection("sessions").document(s.id).set(
+                    mapOf(
+                        "nickname" to "",
+                        "displayName" to detailed,
+                        "detailedName" to detailed,
+                        "nicknameUpdatedAt" to now
+                    ),
+                    SetOptions.merge()
+                )
+                if (s.id.startsWith("and_")) {
+                    val devId = s.id.removePrefix("and_")
+                    db.collection("users").document(uid).collection("devices").document(devId).set(
+                        mapOf(
+                            "nickname" to "",
+                            "name" to detailed,
+                            "detailedName" to detailed,
+                            "nicknameUpdatedAt" to now
+                        ),
+                        SetOptions.merge()
+                    )
+                }
+                toast("🏷️ あだ名を解除しました")
+            }
+            .setNegativeButton("キャンセル", null)
+            .show()
+    }
+
     private fun renderLoggedInSessionsUi() {
         val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
         val isAdmin = AccessSecurityManager.isAdminModeEnabled(this)
         val sFmt = SimpleDateFormat("MM/dd HH:mm", Locale.JAPAN)
 
-        if (!isAdmin) {
-            adminSessionsContainer.visibility = View.GONE
-            txtLoggedInSessions.visibility = View.VISIBLE
-            if (sessionList.isEmpty()) {
-                txtLoggedInSessions.text = "ログイン中の他端末はまだありません"
-            } else {
-                txtLoggedInSessions.text = sessionList.take(10).joinToString("\n") { s ->
-                    val icon = if (s.online) "🟢" else "⚪"
-                    val kind = if (s.platform == "android") "📱アプリ" else "🌐Web"
-                    val me = if (s.id == mySessId) " (自分)" else ""
-                    val tStr = if (s.lastSeenMs > 0L) sFmt.format(Date(s.lastSeenMs)) else "--"
-                    "$icon $kind ${s.displayName}$me [${s.os.ifBlank { s.model }}] ($tStr)"
-                }
-            }
-            return
-        }
-
-        // 管理者モードON時はログイン中端末ごとに強制ログアウトボタンをインライン表示
         txtLoggedInSessions.visibility = View.GONE
         adminSessionsContainer.visibility = View.VISIBLE
         adminSessionsContainer.removeAllViews()
         if (sessionList.isEmpty()) {
             adminSessionsContainer.addView(TextView(this).apply {
-                text = "ログイン中の端末はありません"
+                text = "ログイン中の端末はまだありません"
                 setTextColor(Color.parseColor("#94A3B8"))
                 textSize = 12f
             })
             return
         }
-        sessionList.take(12).forEach { s ->
+        val density = resources.displayMetrics.density
+        sessionList.take(15).forEach { s ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, 4, 0, 4)
+                setPadding(0, (5 * density).toInt(), 0, (5 * density).toInt())
             }
             val icon = if (s.online) "🟢" else "⚪"
-            val kind = if (s.platform == "android") "📱アプリ" else "🌐Web"
+            val typeIcon = DeviceInfoHelper.getDeviceTypeIcon(s.deviceType, s.platform)
+            val kind = if (s.platform == "android") "${typeIcon}アプリ" else "${typeIcon}Web"
             val me = if (s.id == mySessId) " (自分)" else ""
             val tStr = if (s.lastSeenMs > 0L) sFmt.format(Date(s.lastSeenMs)) else "--"
+            val detailed = s.detailedName.ifBlank { s.model }
+            val titleLine = if (s.nickname.isNotEmpty()) {
+                "$icon $kind ${s.nickname}$me"
+            } else {
+                "$icon $kind ${s.displayName.ifBlank { detailed }}$me"
+            }
+            val detailParts = mutableListOf<String>()
+            if (detailed.isNotBlank() && (s.nickname.isNotEmpty() || !titleLine.contains(detailed))) {
+                detailParts.add(detailed)
+            }
+            if (s.os.isNotBlank()) detailParts.add(s.os)
+            detailParts.add(tStr)
             row.addView(TextView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                text = "$icon $kind ${s.displayName}$me\n${s.os.ifBlank { s.model }} ($tStr)"
+                text = "$titleLine
+${detailParts.joinToString(" ・ ")}"
                 setTextColor(Color.parseColor("#CBD5E1"))
-                textSize = 11f
+                textSize = 11.5f
             })
-            if (s.id != mySessId) {
+            row.addView(Button(this).apply {
+                text = "✏️"
+                textSize = 11f
+                setTextColor(Color.WHITE)
+                setBackgroundColor(Color.parseColor("#1E3A5F"))
+                minWidth = 0
+                minimumWidth = 0
+                setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
+                setOnClickListener { promptRenameSession(s) }
+            })
+            if (isAdmin && s.id != mySessId) {
                 row.addView(Button(this).apply {
-                    text = "🚪強制ログアウト"
-                    textSize = 10f
+                    text = "🚪"
+                    textSize = 11f
                     setTextColor(Color.WHITE)
                     setBackgroundColor(Color.parseColor("#E11D48"))
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
                     setOnClickListener {
                         val uid = auth.currentUser?.uid ?: return@setOnClickListener
                         db.collection("users").document(uid).collection("sessions").document(s.id)
@@ -837,13 +984,14 @@ class MainActivity : AppCompatActivity() {
                             .addOnSuccessListener { toast("🚪 ${s.displayName} に強制ログアウト送信") }
                     }
                 })
-            }
-            if (s.id != mySessId) {
                 row.addView(Button(this).apply {
                     text = "🗑️"
-                    textSize = 10f
+                    textSize = 11f
                     setTextColor(Color.WHITE)
                     setBackgroundColor(Color.parseColor("#B91C1C"))
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding((10 * density).toInt(), (4 * density).toInt(), (10 * density).toInt(), (4 * density).toInt())
                     setOnClickListener { deleteSessionAsAdmin(s.id, s.displayName.ifBlank { s.model }) }
                 })
             }
@@ -1030,11 +1178,16 @@ class MainActivity : AppCompatActivity() {
     private fun publishMySessionPresence(activeTarget: String? = null) {
         val uid = auth.currentUser?.uid ?: return
         val mySessId = "and_${DeviceInfoHelper.getDeviceId(this)}"
+        val detailed = DeviceInfoHelper.getDetailedDeviceName(this)
         val map = mutableMapOf<String, Any>(
-            "displayName" to DeviceInfoHelper.getDeviceNickname(this),
-            "model" to "${Build.MANUFACTURER} ${Build.MODEL}",
+            "displayName" to DeviceInfoHelper.getDisplayName(this),
+            "nickname" to DeviceInfoHelper.getSavedNickname(this),
+            "detailedName" to detailed,
+            "model" to detailed,
+            "deviceType" to DeviceInfoHelper.getDeviceType(this),
             "platform" to "android",
-            "os" to "Android ${Build.VERSION.RELEASE}",
+            "os" to DeviceInfoHelper.getDetailedOsLabel(),
+            "nicknameUpdatedAt" to DeviceInfoHelper.getNicknameUpdatedAt(this),
             "online" to true,
             "lastSeen" to FieldValue.serverTimestamp()
         )
@@ -1642,7 +1795,11 @@ AlertDialog.Builder(this)
                     activeViewerCount = (d.getLong("activeViewerCount") ?: 0L).toInt(),
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.7.15"
+                    appVersion = d.getString("appVersion") ?: "1.7.16",
+                    nickname = d.getString("nickname") ?: "",
+                    detailedName = d.getString("detailedName") ?: d.getString("model") ?: "",
+                    deviceType = d.getString("deviceType") ?: "phone",
+                    androidVersion = d.getString("androidVersion") ?: ""
                 )
             }?.sortedBy { if (it.id == myId) 1 else 0 } ?: emptyList()
 
@@ -1689,6 +1846,13 @@ AlertDialog.Builder(this)
                         performLogout(skipPresenceWrite = deletedByAdmin)
                         return@addSnapshotListener
                     }
+                    if (doc.id == mySessId) {
+                        val rTs = doc.getLong("nicknameUpdatedAt") ?: 0L
+                        val rNick = doc.getString("nickname") ?: ""
+                        if (DeviceInfoHelper.applyRemoteNicknameIfNewer(this, rNick, rTs)) {
+                            refreshMyDeviceDetailUi(forceInputSync = true)
+                        }
+                    }
                     val ts = (doc.get("lastSeen") as? Timestamp)?.toDate()?.time ?: 0L
                     val on = (doc.getBoolean("online") == true) && (now - ts < 120_000L)
                     items.add(
@@ -1699,7 +1863,10 @@ AlertDialog.Builder(this)
                             platform = doc.getString("platform") ?: "web",
                             os = doc.getString("os") ?: "",
                             online = on,
-                            lastSeenMs = ts
+                            lastSeenMs = ts,
+                            nickname = doc.getString("nickname") ?: "",
+                            detailedName = doc.getString("detailedName") ?: doc.getString("model") ?: "",
+                            deviceType = doc.getString("deviceType") ?: ""
                         )
                     )
                 }
@@ -1736,7 +1903,7 @@ AlertDialog.Builder(this)
                 val h = snap?.getString("accessPassHash") ?: ""
                 val ah = snap?.getString("adminPassHash") ?: ""
                 currentAdminNotice = snap?.getString("notice") ?: ""
-                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.15"
+                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.16"
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
                 AccessSecurityManager.updateSharedAdminPassHash(this, ah)
@@ -1840,7 +2007,9 @@ AlertDialog.Builder(this)
         val privLine = if (t.privacyMode) "\n🙈 相手はプライバシー隠しON中" else ""
         val volErr = if (t.lastVolumeError.isNotBlank()) "\n⚠️ ${t.lastVolumeError}" else ""
         txtTargetVol.text = "🔊 メディア: ${t.volMedia}/${t.volMediaMax} ｜ 🔔 着信: ${t.volRing}/${t.volRingMax}$volErr"
-        txtTargetInfo.text = "${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})$activeLine$privLine"
+        val devIcon = DeviceInfoHelper.getDeviceTypeIcon(t.deviceType, "android")
+        val detailLine = if (t.detailedName.isNotBlank()) "$devIcon ${t.detailedName}${if (t.androidVersion.isNotBlank()) " / Android ${t.androidVersion}" else ""}\n" else ""
+        txtTargetInfo.text = "$detailLine${if (t.online) "🟢 オンライン" else "⚪ オフライン"} | 🔋${t.battery}% (${t.temp}°C)\nIP: ${t.localIp.ifEmpty { "未取得" }} (v${t.appVersion})$activeLine$privLine"
 
         txtTargetPerms.text = buildString {
             append("🔐 パスワード保護：${if (t.accessPassEnabled) "🔒 ON" else "🔓 OFF"}\n")
@@ -1870,7 +2039,7 @@ AlertDialog.Builder(this)
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.15" } catch (_: Exception) { "1.7.15" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.16" } catch (_: Exception) { "1.7.16" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }
