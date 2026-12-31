@@ -211,7 +211,7 @@ class MainActivity : AppCompatActivity() {
     private var activeSecureDialogCount = 0
 
     private var currentAdminNotice: String = ""
-    private var currentAdminVer: String = "1.7.16"
+    private var currentAdminVer: String = "1.8.0"
 
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
@@ -694,7 +694,7 @@ class MainActivity : AppCompatActivity() {
             toast("🔒 管理者モードをOFFにしました")
         } else {
             editAdminNotice.setText(currentAdminNotice)
-            editAdminVer.setText(currentAdminVer.ifEmpty { "1.7.16" })
+            editAdminVer.setText(currentAdminVer.ifEmpty { "1.8.0" })
             toast("🛡️ 管理者モードをONにしました（OFFにするまで継続）")
         }
         applyAdminModeUi()
@@ -726,7 +726,7 @@ class MainActivity : AppCompatActivity() {
                 val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
                 if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
                 currentAdminNotice = snap.getString("notice") ?: ""
-                currentAdminVer = snap.getString("latestVersion") ?: "1.7.16"
+                currentAdminVer = snap.getString("latestVersion") ?: "1.8.0"
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 showAdminAuthPrompt(expectedHash)
             }
@@ -771,7 +771,7 @@ class MainActivity : AppCompatActivity() {
         val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
         if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
         val noticeVal = editAdminNotice.text.toString().trim()
-        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.7.16" }
+        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.8.0" }
         val secMap = mutableMapOf<String, Any>(
             "notice" to noticeVal,
             "latestVersion" to verVal,
@@ -810,8 +810,7 @@ class MainActivity : AppCompatActivity() {
         val osLabel = DeviceInfoHelper.getDetailedOsLabel()
         val savedNick = DeviceInfoHelper.getSavedNickname(this)
         val nickTag = if (savedNick.isNotEmpty()) " ｜ あだ名：$savedNick" else " ｜ あだ名：未設定"
-        txtMyDetailedDevice.text = "$icon $typeLabel：$detailed
-OS：$osLabel$nickTag"
+        txtMyDetailedDevice.text = "$icon $typeLabel：$detailed\nOS：$osLabel$nickTag"
         if (forceInputSync && !editDeviceNickname.hasFocus()) {
             editDeviceNickname.setText(savedNick)
         }
@@ -830,8 +829,7 @@ OS：$osLabel$nickTag"
             orientation = LinearLayout.VERTICAL
             setPadding(48, 24, 48, 8)
             addView(TextView(this@MainActivity).apply {
-                text = "詳細端末名：$detailed
-OS：${s.os.ifBlank { "-" }}"
+                text = "詳細端末名：$detailed\nOS：${s.os.ifBlank { "-" }}"
                 textSize = 12f
                 setTextColor(Color.parseColor("#64748B"))
                 setPadding(0, 0, 0, 16)
@@ -953,8 +951,7 @@ OS：${s.os.ifBlank { "-" }}"
             detailParts.add(tStr)
             row.addView(TextView(this).apply {
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-                text = "$titleLine
-${detailParts.joinToString(" ・ ")}"
+                text = "$titleLine\n${detailParts.joinToString(" ・ ")}"
                 setTextColor(Color.parseColor("#CBD5E1"))
                 textSize = 11.5f
             })
@@ -1795,7 +1792,7 @@ AlertDialog.Builder(this)
                     activeViewerCount = (d.getLong("activeViewerCount") ?: 0L).toInt(),
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.7.16",
+                    appVersion = d.getString("appVersion") ?: "1.8.0",
                     nickname = d.getString("nickname") ?: "",
                     detailedName = d.getString("detailedName") ?: d.getString("model") ?: "",
                     deviceType = d.getString("deviceType") ?: "phone",
@@ -1903,7 +1900,7 @@ AlertDialog.Builder(this)
                 val h = snap?.getString("accessPassHash") ?: ""
                 val ah = snap?.getString("adminPassHash") ?: ""
                 currentAdminNotice = snap?.getString("notice") ?: ""
-                currentAdminVer = snap?.getString("latestVersion") ?: "1.7.16"
+                currentAdminVer = snap?.getString("latestVersion") ?: "1.8.0"
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
                 AccessSecurityManager.updateSharedAdminPassHash(this, ah)
@@ -2039,7 +2036,7 @@ AlertDialog.Builder(this)
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.7.16" } catch (_: Exception) { "1.7.16" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.8.0" } catch (_: Exception) { "1.8.0" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

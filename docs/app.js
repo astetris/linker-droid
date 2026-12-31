@@ -36,10 +36,10 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("caches" in window) {
-  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.7.16") caches.delete(k); })).catch(() => {});
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.8.0") caches.delete(k); })).catch(() => {});
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.7.16").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.8.0").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
 }
 
 let toastTimer;
@@ -252,7 +252,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.7.16";
+let sharedLatestVersion = "1.8.0";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
@@ -265,7 +265,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.7.16", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.8.0", adminPassHash: "" };
 let adminModeOn = (localStorage.getItem("ld_admin_mode_on") === "1");
 let volLockUntil = 0;
 
@@ -669,8 +669,7 @@ function publishWebSession(online = true) {
 async function renameTargetNickname({ sessionId = "", deviceId = "", currentNickname = "", detailedName = "" }) {
   if (!currentUser) return;
   const baseDetail = (detailedName || "端末").trim();
-  const ans = prompt(`「${baseDetail}」のあだ名を入力してください
-（空欄でOKを押すとあだ名を解除します）`, currentNickname || "");
+  const ans = prompt(`「${baseDetail}」のあだ名を入力してください\n（空欄でOKを押すとあだ名を解除します）`, currentNickname || "");
   if (ans === null) return;
   const newNick = ans.trim();
   const now = Date.now();
@@ -793,7 +792,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.7.16"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.8.0"}`;
   }
 }
 
@@ -1190,7 +1189,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   if (document.activeElement !== $("adminNoticeInput")) $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.7.16";
+  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.8.0";
   renderAdminDevices();
 }
 
@@ -1284,7 +1283,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser || !adminModeOn) return showToast("管理者モードをONにしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.7.16";
+    const verVal = $("adminVersionInput").value.trim() || "1.8.0";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) { secPayload.adminPassHash = await hashAdminPass(np); sharedAdminPassHash = secPayload.adminPassHash; }
@@ -1395,7 +1394,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.7.16";
+      sharedLatestVersion = s.latestVersion || "1.8.0";
     } else { sharedAccessPassHash = ""; sharedAdminPassHash = ""; }
     const bannerTxt = sharedNotice || systemConfigCache.notice || "";
     $("announceBanner").classList.toggle("hidden", !bannerTxt);
