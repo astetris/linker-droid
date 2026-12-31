@@ -22,6 +22,8 @@ import android.text.InputType
 import android.util.Base64
 import android.view.Gravity
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.view.WindowManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -137,6 +139,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var hostActiveViewersCard: LinearLayout
     private lateinit var hostActiveViewersContainer: LinearLayout
     private lateinit var txtMyDetailedDevice: TextView
+    private lateinit var rowMyNicknameEditor: LinearLayout
+    private lateinit var btnEditMyNickname: Button
     private lateinit var editDeviceNickname: EditText
     private lateinit var txtLoggedInSessions: TextView
     private lateinit var adminSessionsContainer: LinearLayout
@@ -211,7 +215,7 @@ class MainActivity : AppCompatActivity() {
     private var activeSecureDialogCount = 0
 
     private var currentAdminNotice: String = ""
-    private var currentAdminVer: String = "1.8.0"
+    private var currentAdminVer: String = "1.8.1"
 
     private var devicesListener: ListenerRegistration? = null
     private var snapsListener: ListenerRegistration? = null
@@ -287,6 +291,8 @@ class MainActivity : AppCompatActivity() {
         hostActiveViewersCard = findViewById(R.id.hostActiveViewersCard)
         hostActiveViewersContainer = findViewById(R.id.hostActiveViewersContainer)
         txtMyDetailedDevice = findViewById(R.id.txtMyDetailedDevice)
+        rowMyNicknameEditor = findViewById(R.id.rowMyNicknameEditor)
+        btnEditMyNickname = findViewById(R.id.btnEditMyNickname)
         editDeviceNickname = findViewById(R.id.editDeviceNickname)
         txtLoggedInSessions = findViewById(R.id.txtLoggedInSessions)
         adminSessionsContainer = findViewById(R.id.adminSessionsContainer)
@@ -362,7 +368,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshMyDeviceDetailUi()
-        findViewById<Button>(R.id.btnSaveNickname).setOnClickListener {
+        val openNicknameEditor = {
+            editDeviceNickname.setText(DeviceInfoHelper.getSavedNickname(this))
+            editDeviceNickname.setSelection(editDeviceNickname.text.length)
+            rowMyNicknameEditor.visibility = View.VISIBLE
+            btnEditMyNickname.visibility = View.GONE
+            editDeviceNickname.requestFocus()
+            editDeviceNickname.post {
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+                imm?.showSoftInput(editDeviceNickname, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+        val closeNicknameEditor = {
+            editDeviceNickname.clearFocus()
+            rowMyNicknameEditor.visibility = View.GONE
+            btnEditMyNickname.visibility = View.VISIBLE
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
+            imm?.hideSoftInputFromWindow(editDeviceNickname.windowToken, 0)
+        }
+        val saveMyNicknameAction = {
             val rawNick = editDeviceNickname.text.toString().trim()
             val now = System.currentTimeMillis()
             DeviceInfoHelper.setDeviceNickname(this, rawNick, now)
@@ -385,7 +409,21 @@ class MainActivity : AppCompatActivity() {
             }
             publishMySessionPresence()
             refreshServiceStatus()
+            closeNicknameEditor()
             toast(if (rawNick.isNotEmpty()) "🏷️ あだ名を保存しました：$disp" else "🏷️ あだ名を解除しました：$detailed")
+        }
+        btnEditMyNickname.setOnClickListener { openNicknameEditor() }
+        txtMyDetailedDevice.setOnClickListener { openNicknameEditor() }
+        findViewById<Button>(R.id.btnSaveNickname).setOnClickListener { saveMyNicknameAction() }
+        findViewById<Button>(R.id.btnCancelNickname).setOnClickListener {
+            editDeviceNickname.setText(DeviceInfoHelper.getSavedNickname(this))
+            closeNicknameEditor()
+        }
+        editDeviceNickname.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE) {
+                saveMyNicknameAction()
+                true
+            } else false
         }
 
         btnInvPermView.setOnClickListener { invAllowControl = false; refreshInviteBuilderUi() }
@@ -694,7 +732,7 @@ class MainActivity : AppCompatActivity() {
             toast("🔒 管理者モードをOFFにしました")
         } else {
             editAdminNotice.setText(currentAdminNotice)
-            editAdminVer.setText(currentAdminVer.ifEmpty { "1.8.0" })
+            editAdminVer.setText(currentAdminVer.ifEmpty { "1.8.1" })
             toast("🛡️ 管理者モードをONにしました（OFFにするまで継続）")
         }
         applyAdminModeUi()
@@ -726,7 +764,7 @@ class MainActivity : AppCompatActivity() {
                 val savedAdminHash = snap.getString("adminPassHash")?.takeIf { it.isNotBlank() } ?: ""
                 if (savedAdminHash.isNotEmpty()) AccessSecurityManager.updateSharedAdminPassHash(this, savedAdminHash)
                 currentAdminNotice = snap.getString("notice") ?: ""
-                currentAdminVer = snap.getString("latestVersion") ?: "1.8.0"
+                currentAdminVer = snap.getString("latestVersion") ?: "1.8.1"
                 val expectedHash = savedAdminHash.ifEmpty { AccessSecurityManager.getEffectiveAdminPassHash(this) }
                 showAdminAuthPrompt(expectedHash)
             }
@@ -771,7 +809,7 @@ class MainActivity : AppCompatActivity() {
         val uid = auth.currentUser?.uid ?: return toast("ログインしてください")
         if (!AccessSecurityManager.isAdminModeEnabled(this)) return toast("管理者モードをONにしてください")
         val noticeVal = editAdminNotice.text.toString().trim()
-        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.8.0" }
+        val verVal = editAdminVer.text.toString().trim().ifEmpty { "1.8.1" }
         val secMap = mutableMapOf<String, Any>(
             "notice" to noticeVal,
             "latestVersion" to verVal,
@@ -1792,7 +1830,7 @@ AlertDialog.Builder(this)
                     activeViewerCount = (d.getLong("activeViewerCount") ?: 0L).toInt(),
                     activeViewerName = d.getString("activeViewerName") ?: "",
                     activeSessionMode = d.getString("activeSessionMode") ?: "",
-                    appVersion = d.getString("appVersion") ?: "1.8.0",
+                    appVersion = d.getString("appVersion") ?: "1.8.1",
                     nickname = d.getString("nickname") ?: "",
                     detailedName = d.getString("detailedName") ?: d.getString("model") ?: "",
                     deviceType = d.getString("deviceType") ?: "phone",
@@ -1900,7 +1938,7 @@ AlertDialog.Builder(this)
                 val h = snap?.getString("accessPassHash") ?: ""
                 val ah = snap?.getString("adminPassHash") ?: ""
                 currentAdminNotice = snap?.getString("notice") ?: ""
-                currentAdminVer = snap?.getString("latestVersion") ?: "1.8.0"
+                currentAdminVer = snap?.getString("latestVersion") ?: "1.8.1"
                 sharedAccessPassHash = h
                 AccessSecurityManager.updateSharedAccessPassHash(this, h)
                 AccessSecurityManager.updateSharedAdminPassHash(this, ah)
@@ -2036,7 +2074,7 @@ AlertDialog.Builder(this)
         toast("確認中...")
         CoroutineScope(Dispatchers.Main).launch {
             val rel = UpdateChecker.fetchLatest() ?: return@launch toast("取得失敗")
-            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.8.0" } catch (_: Exception) { "1.8.0" }
+            val cur = try { packageManager.getPackageInfo(packageName, 0).versionName ?: "1.8.1" } catch (_: Exception) { "1.8.1" }
             if (rel.tag == "v$cur" || rel.tag == cur) toast("最新バージョン (v$cur) です！")
             else AlertDialog.Builder(this@MainActivity).setTitle("アップデートあり (${rel.tag})").setMessage("最新APKをダウンロードしますか？")
                 .setPositiveButton("更新") { _, _ -> CoroutineScope(Dispatchers.Main).launch { UpdateChecker.downloadAndInstall(this@MainActivity, rel.apkUrl) } }

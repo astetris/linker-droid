@@ -23,7 +23,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginBottom="10dp"
-            android:text="LinkerDroid v1.8.0 自分ポインター・招待リンク名・管理者端末削除"
+            android:text="LinkerDroid v1.8.1 自分ポインター・招待リンク名・管理者端末削除"
             android:textColor="#94A3B8"
             android:textSize="12sp" />
 
@@ -180,10 +180,14 @@
                 <!-- 端末ニックネーム＆ログイン中端末一覧カード（管理者モードON時は強制ログアウトボタンも表示） -->
                 <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="#111A2E" android:orientation="vertical" android:padding="14dp">
                     <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="🏷️ 端末詳細・あだ名 ＆ ログイン中端末一覧" android:textColor="#38BDF8" android:textSize="14sp" android:textStyle="bold" />
-                    <TextView android:id="@+id/txtMyDetailedDevice" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="詳細端末名を取得中..." android:textColor="#94A3B8" android:textSize="11sp" />
-                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:orientation="horizontal">
-                        <EditText android:id="@+id/editDeviceNickname" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="あだ名（任意・空欄で詳細端末名のみ）" android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
-                        <Button android:id="@+id/btnSaveNickname" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:text="保存" android:textColor="#06101F" />
+                    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:gravity="center_vertical" android:orientation="horizontal">
+                        <TextView android:id="@+id/txtMyDetailedDevice" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="詳細端末名を取得中..." android:textColor="#94A3B8" android:textSize="11sp" />
+                        <Button android:id="@+id/btnEditMyNickname" android:layout_width="wrap_content" android:layout_height="34dp" android:layout_marginStart="6dp" android:backgroundTint="#1E3A5F" android:minWidth="0dp" android:paddingStart="10dp" android:paddingEnd="10dp" android:text="✏️ 変更" android:textColor="#FFFFFF" android:textSize="11sp" />
+                    </LinearLayout>
+                    <LinearLayout android:id="@+id/rowMyNicknameEditor" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:gravity="center_vertical" android:orientation="horizontal" android:visibility="gone">
+                        <EditText android:id="@+id/editDeviceNickname" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:hint="あだ名（任意・空欄で詳細端末名のみ）" android:imeOptions="actionDone" android:inputType="text" android:maxLines="1" android:textColor="#FFFFFF" android:textColorHint="#64748B" android:textSize="13sp" />
+                        <Button android:id="@+id/btnSaveNickname" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginStart="6dp" android:backgroundTint="#38BDF8" android:minWidth="0dp" android:paddingStart="12dp" android:paddingEnd="12dp" android:text="保存" android:textColor="#06101F" android:textSize="12sp" />
+                        <Button android:id="@+id/btnCancelNickname" android:layout_width="wrap_content" android:layout_height="38dp" android:layout_marginStart="4dp" android:backgroundTint="#334155" android:minWidth="0dp" android:paddingStart="10dp" android:paddingEnd="10dp" android:text="✕" android:textColor="#E2E8F0" android:textSize="12sp" />
                     </LinearLayout>
                     <TextView android:id="@+id/txtLoggedInSessions" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:lineSpacingExtra="4dp" android:text="ログイン中端末を読み込み中..." android:textColor="#CBD5E1" android:textSize="12sp" />
                     <LinearLayout android:id="@+id/adminSessionsContainer" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="vertical" android:visibility="gone" />

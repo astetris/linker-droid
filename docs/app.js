@@ -36,10 +36,10 @@ const db = getFirestore(app);
 const googleProvider = new GoogleAuthProvider();
 
 if ("caches" in window) {
-  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.8.0") caches.delete(k); })).catch(() => {});
+  caches.keys().then((ks) => ks.forEach((k) => { if (k !== "linkerdroid-web-v1.8.1") caches.delete(k); })).catch(() => {});
 }
 if ("serviceWorker" in navigator) {
-  navigator.serviceWorker.register("./sw.js?v=1.8.0").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
+  navigator.serviceWorker.register("./sw.js?v=1.8.1").then((reg) => { try { reg.update(); } catch {} }).catch(() => {});
 }
 
 let toastTimer;
@@ -186,10 +186,7 @@ async function detectDetailedDevice() {
     deviceTypeLabel: typeLabel,
     browser
   };
-  if ($("webDetectedDeviceInfo")) {
-    const resStr = (window.screen?.width && window.screen?.height) ? ` ・ ${window.screen.width}×${window.screen.height}` : "";
-    $("webDetectedDeviceInfo").textContent = `${typeIcon} 自動判定（${typeLabel}）：${detailedName} / ${os}${resStr}`;
-  }
+  updateWebDetectedDeviceLabel();
 }
 detectDetailedDevice();
 
@@ -201,6 +198,18 @@ function getMyNicknameUpdatedAt() {
   return parseInt(localStorage.getItem("ld_web_nickname_ts") || "0", 10) || 0;
 }
 
+function updateWebDetectedDeviceLabel() {
+  const el = $("webDetectedDeviceInfo");
+  if (!el) return;
+  const detailed = detectedModelInfo.detailedName || detectedModelInfo.model || "Web端末";
+  const typeLabel = detectedModelInfo.deviceTypeLabel || getDeviceTypeLabel(detectedModelInfo.deviceType);
+  const typeIcon = getDeviceTypeIcon(detectedModelInfo.deviceType, "web");
+  const os = detectedModelInfo.os || "";
+  const nick = getMySavedNickname();
+  const nickStr = nick ? ` ｜ あだ名：${nick}` : " ｜ あだ名：未設定";
+  el.textContent = `${typeIcon} ${typeLabel}：${detailed}${os ? " / " + os : ""}${nickStr}`;
+}
+
 function setMyLocalNickname(nick, ts = Date.now()) {
   const cleaned = (nick || "").trim();
   localStorage.setItem("ld_web_nickname", cleaned);
@@ -208,6 +217,7 @@ function setMyLocalNickname(nick, ts = Date.now()) {
   if ($("webNicknameInput") && document.activeElement !== $("webNicknameInput")) {
     $("webNicknameInput").value = cleaned;
   }
+  updateWebDetectedDeviceLabel();
 }
 
 function getMyDisplayName() {
@@ -252,7 +262,7 @@ let unlockedPassHash = "";
 let sharedAccessPassHash = "";
 let sharedAdminPassHash = "";
 let sharedNotice = "";
-let sharedLatestVersion = "1.8.0";
+let sharedLatestVersion = "1.8.1";
 let defaultAccessPassHash = "";
 hashAccessPass(DEFAULT_ACCESS_PASS).then((h) => { defaultAccessPassHash = h; }).catch(() => {});
 let pendingGateDevice = null;
@@ -265,7 +275,7 @@ let allNotifs = [];
 let allApps = [];
 let mutedPkgs = new Set(JSON.parse(localStorage.getItem("ld_muted_pkgs") || "[]"));
 let lastNotifId = null;
-let systemConfigCache = { notice: "", latestVersion: "1.8.0", adminPassHash: "" };
+let systemConfigCache = { notice: "", latestVersion: "1.8.1", adminPassHash: "" };
 let adminModeOn = (localStorage.getItem("ld_admin_mode_on") === "1");
 let volLockUntil = 0;
 
@@ -704,12 +714,31 @@ async function renameTargetNickname({ sessionId = "", deviceId = "", currentNick
   }
 }
 
-$("webNicknameSaveBtn").onclick = () => {
+function openWebNicknameEditor() {
+  if (!$("webNicknameEditorRow")) return;
+  $("webNicknameInput").value = getMySavedNickname();
+  $("webNicknameEditorRow").classList.remove("hidden");
+  $("webNicknameEditBtn")?.classList.add("hidden");
+  setTimeout(() => { $("webNicknameInput")?.focus(); $("webNicknameInput")?.select(); }, 20);
+}
+function closeWebNicknameEditor() {
+  $("webNicknameEditorRow")?.classList.add("hidden");
+  $("webNicknameEditBtn")?.classList.remove("hidden");
+}
+function saveWebNicknameFromEditor() {
   const nick = $("webNicknameInput").value.trim();
   setMyLocalNickname(nick, Date.now());
   publishWebSession(true);
+  closeWebNicknameEditor();
   showToast(nick ? `🏷️ あだ名を「${nick}」に保存しました` : `🏷️ あだ名を解除しました（${detectedModelInfo.detailedName || detectedModelInfo.model}）`);
-};
+}
+if ($("webNicknameEditBtn")) $("webNicknameEditBtn").onclick = openWebNicknameEditor;
+if ($("webNicknameCancelBtn")) $("webNicknameCancelBtn").onclick = closeWebNicknameEditor;
+$("webNicknameSaveBtn").onclick = saveWebNicknameFromEditor;
+$("webNicknameInput").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); saveWebNicknameFromEditor(); }
+  else if (e.key === "Escape") { closeWebNicknameEditor(); }
+});
 
 function clearAllUnsubs() {
   if (sessionHbTimer) { clearInterval(sessionHbTimer); sessionHbTimer = null; }
@@ -792,7 +821,7 @@ function updateGateVsWorkspace() {
   $("workspaceView").classList.toggle("hidden", !d);
   if (d) {
     $("activeDeviceTitle").textContent = `${isOnline(d) ? "🟢" : "⚪"} ${d.name || d.model}`;
-    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.8.0"}`;
+    $("activeDeviceSub").textContent = `🔋 ${d.battery ?? "--"}% ・ ${d.accessPassEnabled ? "🔒パス保護ON" : "🔓パスなし"} ・ v${d.appVersion || "1.8.1"}`;
   }
 }
 
@@ -1189,7 +1218,7 @@ $("adminPassInput").onkeydown = (e) => { if (e.key === "Enter") $("adminUnlockBt
 
 function fillAdminFields() {
   if (document.activeElement !== $("adminNoticeInput")) $("adminNoticeInput").value = sharedNotice || systemConfigCache.notice || "";
-  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.8.0";
+  if (document.activeElement !== $("adminVersionInput")) $("adminVersionInput").value = sharedLatestVersion || systemConfigCache.latestVersion || "1.8.1";
   renderAdminDevices();
 }
 
@@ -1283,7 +1312,7 @@ $("adminSaveBtn").onclick = async () => {
   if (!currentUser || !adminModeOn) return showToast("管理者モードをONにしてください");
   try {
     const noticeVal = $("adminNoticeInput").value.trim();
-    const verVal = $("adminVersionInput").value.trim() || "1.8.0";
+    const verVal = $("adminVersionInput").value.trim() || "1.8.1";
     const secPayload = { notice: noticeVal, latestVersion: verVal, updatedAt: serverTimestamp() };
     const np = $("adminNewPassInput").value.trim();
     if (np) { secPayload.adminPassHash = await hashAdminPass(np); sharedAdminPassHash = secPayload.adminPassHash; }
@@ -1394,7 +1423,7 @@ function subscribeBase(uid) {
       sharedAccessPassHash = s.accessPassHash || "";
       sharedAdminPassHash = s.adminPassHash || "";
       sharedNotice = s.notice || "";
-      sharedLatestVersion = s.latestVersion || "1.8.0";
+      sharedLatestVersion = s.latestVersion || "1.8.1";
     } else { sharedAccessPassHash = ""; sharedAdminPassHash = ""; }
     const bannerTxt = sharedNotice || systemConfigCache.notice || "";
     $("announceBanner").classList.toggle("hidden", !bannerTxt);
